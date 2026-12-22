@@ -15,6 +15,10 @@
 #include "environment.h"
 #include "trace2.h"
 #include "repository.h"
+#ifdef GIT_WINDOWS_NATIVE
+#include "exec-cmd.h"
+#include "compat/win32/credman.h"
+#endif
 
 void credential_init(struct credential *c)
 {
@@ -532,11 +536,171 @@ static int run_credential_helper(struct credential *c,
 	return 0;
 }
 
+#ifdef GIT_WINDOWS_NATIVE
+/*
+ * Whether running <name> runs "<name>.exe" from the exec path, which Git
+ * puts first in PATH, and there is no "<name>" there that a shell would
+ * run instead.
+ */
+static int runs_from_exec_path(const char *name)
+{
+	struct strbuf want = STRBUF_INIT;
+	char *found = locate_in_PATH(name);
+	int ret = 0;
+
+	strbuf_add_absolute_path(&want, git_exec_path());
+	strbuf_addf(&want, "/%s", name);
+	if (found && access(want.buf, F_OK)) {
+		strbuf_addstr(&want, ".exe");
+		convert_slashes(found);
+		convert_slashes(want.buf);
+		ret = !strcmp(found, want.buf);
+	}
+
+	free(found);
+	strbuf_release(&want);
+	return ret;
+}
+
+/*
+ * Whether the helper runs Git's own git-credential-wincred, without
+ * arguments.  "wincred" runs it through "git", which looks in the exec
+ * path given by the environment before any alias.
+ */
+static int is_bundled_wincred(const char *helper)
+{
+	const char *env;
+
+	if (!git_exec_path_is_builtin())
+		return 0;
+	if (!strcmp(helper, "!git-credential-wincred"))
+		return runs_from_exec_path("git-credential-wincred");
+	if (strcmp(helper, "wincred") &&
+	    strcmp(helper, "!git credential-wincred"))
+		return 0;
+
+	env = getenv(EXEC_PATH_ENVIRONMENT);
+	return env && !strcmp(env, git_exec_path()) &&
+		runs_from_exec_path("git") &&
+		runs_from_exec_path("git-credential-wincred");
+}
+
+static void wincred_emit(void *data, const char *key, const char *value,
+			 int len)
+{
+	struct strbuf *out = data;
+
+	strbuf_addf(out, "%s=", key);
+	strbuf_add(out, value, len);
+	strbuf_addch(out, '\n');
+}
+
+/* Parse the helper's input in lines as long as the helper reads. */
+static int wincred_parse(struct credman_request *req, struct strbuf *in)
+{
+	char *line = in->buf;
+	int end = 0;
+
+	while (!end && *line) {
+		char *next = strchrnul(line, '\n');
+		char saved;
+
+		if (*next)
+			next++;
+		if (next - line >= CREDMAN_LINE_ALLOC)
+			return -1;
+		saved = *next;
+		*next = '\0';
+		if (credman_parse_line(req, line, &end))
+			return -1;
+		*next = saved;
+		line = next;
+	}
+	return 0;
+}
+
+static int wincred_get(struct credential *c,
+		       const struct credman_request *req)
+{
+	struct strbuf out = STRBUF_INIT;
+	int ret = 1;
+
+	if (!credman_get(req, wincred_emit, &out))
+		ret = credential_read_from(c, NULL, &out,
+					   CREDENTIAL_OP_HELPER);
+
+	strbuf_release(&out);
+	return ret;
+}
+
+static int wincred_store(struct credman_request *req)
+{
+	int unchanged = 0;
+
+	/* Rewriting an identical entry would only change its time. */
+	if (credman_store(req, &unchanged))
+		return 1;
+	if (unchanged)
+		trace2_data_intmax("credential", NULL, "wincred/unchanged", 1);
+	return 0;
+}
+
+/*
+ * Run an operation of the bundled git-credential-wincred in-process, with
+ * the same result as the helper.  Returns 1 if the helper must run as a
+ * process instead, which repeats any failure with its own messages.
+ */
+static int wincred_do(struct credential *c, const char *helper,
+		      const char *operation)
+{
+	struct credman_request req = { 0 };
+	struct strbuf in = STRBUF_INIT;
+	int get = !strcmp(operation, "get");
+	int ret;
+
+	if (!is_bundled_wincred(helper))
+		return 1;
+
+	/* This dies on values that credential_write() would refuse. */
+	credential_write_to(c, &in, get ? CREDENTIAL_OP_HELPER :
+			    CREDENTIAL_OP_RESPONSE);
+
+	trace2_region_enter_printf("credential", "wincred", NULL, "%s",
+				   operation);
+	if (wincred_parse(&req, &in))
+		ret = 1;
+	else if (!credman_has_target(&req))
+		ret = 0;
+	else if (credman_prepare_target(&req))
+		ret = 1;
+	else if (get)
+		ret = wincred_get(c, &req);
+	else if (!strcmp(operation, "store"))
+		ret = wincred_store(&req);
+	else
+		ret = !!credman_erase(&req);
+	if (ret > 0)
+		trace2_data_intmax("credential", NULL, "wincred/fallback", 1);
+	trace2_region_leave_printf("credential", "wincred", NULL, "%s",
+				   operation);
+
+	credman_release(&req);
+	strbuf_release(&in);
+	return ret;
+}
+#endif
+
 static int credential_do(struct credential *c, const char *helper,
 			 const char *operation)
 {
 	struct strbuf cmd = STRBUF_INIT;
 	int r;
+
+#ifdef GIT_WINDOWS_NATIVE
+	r = wincred_do(c, helper, operation);
+	if (r <= 0)
+		return r;
+#endif
 
 	if (helper[0] == '!')
 		strbuf_addstr(&cmd, helper + 1);

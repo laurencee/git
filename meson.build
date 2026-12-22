@@ -1310,6 +1310,7 @@ if host_machine.system() == 'cygwin'
 elif host_machine.system() == 'windows'
   compat_sources += [
     'compat/winansi.c',
+    'compat/win32/credman.c',
     'compat/win32/dirent.c',
     'compat/win32/flush.c',
     'compat/win32/fscache.c',

@@ -6,6 +6,8 @@ struct strvec;
 void git_set_exec_path(const char *exec_path);
 void git_resolve_executable_dir(const char *path);
 const char *git_exec_path(void);
+/* Whether git_exec_path() is the path built into Git. */
+int git_exec_path_is_builtin(void);
 void setup_path(void);
 const char **prepare_git_cmd(struct strvec *out, const char **argv);
 int execv_git_cmd(const char **argv); /* NULL terminated */

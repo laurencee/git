@@ -322,6 +322,15 @@ const char *git_exec_path(void)
 	return exec_path_value;
 }
 
+int git_exec_path_is_builtin(void)
+{
+	char *builtin = system_path(GIT_EXEC_PATH);
+	int ret = !strcmp(git_exec_path(), builtin);
+
+	free(builtin);
+	return ret;
+}
+
 static void add_path(struct strbuf *out, const char *path)
 {
 	if (path && *path) {

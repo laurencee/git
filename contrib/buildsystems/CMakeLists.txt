@@ -293,6 +293,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
 	list(APPEND compat_SOURCES
 		compat/mingw.c
 		compat/winansi.c
+		compat/win32/credman.c
 		compat/win32/flush.c
 		compat/win32/path-utils.c
 		compat/win32/pthread.c
