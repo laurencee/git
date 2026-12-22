@@ -1148,12 +1148,11 @@ int cmd_update_index(int argc,
 			/*
 			 * It is possible, though unlikely, that a caller could
 			 * use the verbose output to synchronize with addition
-			 * of objects to the object database. The current
-			 * implementation of ODB transactions leaves objects
-			 * invisible while a transaction is active, so end the
-			 * transaction here early before processing the next
-			 * update. All further updates are performed outside of
-			 * a transaction.
+			 * of objects to the object database. ODB transactions
+			 * may leave objects invisible while a transaction is
+			 * active, so end the transaction here early before
+			 * processing the next update. All further updates are
+			 * performed outside of a transaction.
 			 */
 			if (transaction && verbose) {
 				odb_transaction_commit_and_finalize_or_die(transaction);

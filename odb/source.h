@@ -231,9 +231,10 @@ struct odb_source {
 
 	/*
 	 * This callback is expected to create a new transaction that can be
-	 * used to write objects to. The objects shall only be persisted into
-	 * the object database when the transcation's commit function is
-	 * called. Otherwise, the objects shall be discarded.
+	 * used to write objects to. The objects shall be persisted into the
+	 * object database at the latest when the transaction's commit function
+	 * is called. With ODB_TRANSACTION_RECEIVE, they shall not be visible
+	 * before that, and shall be discarded if it is never called.
 	 *
 	 * Returns 0 on success, in which case the `*out` pointer will have
 	 * been populated with the object database transaction. Returns a
@@ -480,9 +481,9 @@ static inline int odb_source_write_object_stream(struct odb_source *source,
 }
 
 /*
- * Create a new transaction that can be used to write objects into a temporary
- * staging area. The objects will only be persisted when the transaction is
- * committed.
+ * Create a new transaction that can be used to write objects. They are only
+ * guaranteed to be persisted once the transaction is committed. See
+ * odb_transaction_begin() for when they may be visible earlier.
  *
  * Returns 0 on success, a negative error code otherwise.
  */

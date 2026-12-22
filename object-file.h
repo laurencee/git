@@ -170,8 +170,8 @@ struct odb_transaction;
 
 /*
  * Tell the object database to optimize for adding
- * multiple objects. odb_transaction_files_commit must be called
- * to make new objects visible.
+ * multiple objects. The transaction must be committed to guarantee
+ * that new objects are visible.
  */
 int odb_transaction_files_begin(struct odb_source *source,
 				struct odb_transaction **out,

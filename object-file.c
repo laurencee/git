@@ -1526,7 +1526,8 @@ static int odb_transaction_files_env(struct odb_transaction *base,
 	struct odb_transaction_files *transaction =
 		container_of(base, struct odb_transaction_files, base);
 
-	strvec_pushv(env, tmp_objdir_env(transaction->objdir));
+	if (transaction->objdir)
+		strvec_pushv(env, tmp_objdir_env(transaction->objdir));
 
 	return 0;
 }
@@ -1549,13 +1550,24 @@ int odb_transaction_files_begin(struct odb_source *source,
 	transaction->flags = flags;
 	strvec_init(&transaction->pack_names);
 
-	prefix = flags & ODB_TRANSACTION_RECEIVE ? "incoming" : "transaction";
-	transaction->objdir = tmp_objdir_create(source->odb->repo, prefix, 0);
-	if (!transaction->objdir) {
-		ret = error_errno(_("unable to create temporary object directory in %s"),
-				  source->path);
-		free(transaction);
-		return ret;
+	/*
+	 * Stage objects in a temporary directory only where it is needed:
+	 * to quarantine incoming objects, and to batch fsync calls.
+	 * Migrating staged loose objects is slow on Windows, so other
+	 * transactions write objects directly.
+	 */
+	if ((flags & ODB_TRANSACTION_RECEIVE) ||
+	    batch_fsync_enabled(FSYNC_COMPONENT_LOOSE_OBJECT)) {
+		prefix = flags & ODB_TRANSACTION_RECEIVE ?
+			"incoming" : "transaction";
+		transaction->objdir = tmp_objdir_create(source->odb->repo,
+							prefix, 0);
+		if (!transaction->objdir) {
+			ret = error_errno(_("unable to create temporary object directory in %s"),
+					  source->path);
+			free(transaction);
+			return ret;
+		}
 	}
 
 	*out = &transaction->base;

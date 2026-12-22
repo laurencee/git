@@ -50,9 +50,10 @@ struct odb_transaction_write_pack_opts {
 
 /*
  * A transaction may be started for an object database prior to writing new
- * objects via odb_transaction_begin(). These objects are not committed until
- * odb_transaction_commit() is invoked. Only a single transaction may be pending
- * at a time.
+ * objects via odb_transaction_begin(). These objects are only guaranteed to be
+ * visible once odb_transaction_commit() is invoked. A source may make them
+ * visible earlier, except with ODB_TRANSACTION_RECEIVE. Only a single
+ * transaction may be pending at a time.
  *
  * Each ODB source is expected to implement its own transaction handling.
  */
@@ -105,16 +106,20 @@ struct odb_transaction {
 
 /* Flags used to configure an ODB transaction. */
 enum odb_transaction_flags {
-	/* Configures the transaction for use with git-receive-pack(1). */
+	/*
+	 * Configures the transaction for use with git-receive-pack(1). Objects
+	 * stay hidden from other processes until the transaction is committed.
+	 */
 	ODB_TRANSACTION_RECEIVE = (1 << 0),
 };
 
 /*
  * Starts an ODB transaction and returns it via `out`. Subsequent objects are
- * written to the transaction and not committed until odb_transaction_commit()
- * is invoked on the transaction. Returns 0 on success and a negative value on
- * error. Note that it is considered an error to start a new transaction if the
- * ODB already has an inflight transaction pending.
+ * written to the transaction, and odb_transaction_commit() guarantees that they
+ * are visible. Without ODB_TRANSACTION_RECEIVE, they may be visible earlier,
+ * and remain if the transaction is never committed. Returns 0 on success and a
+ * negative value on error. Note that it is considered an error to start a new
+ * transaction if the ODB already has an inflight transaction pending.
  */
 int odb_transaction_begin(struct object_database *odb,
 			  struct odb_transaction **out,

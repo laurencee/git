@@ -598,4 +598,23 @@ test_expect_success MINGW 'can add files via NTFS junctions' '
 	test_cmp expect actual
 '
 
+test_expect_success 'add stages objects only for batch fsync' '
+	test_when_finished "rm -rf stage tmpdirs" &&
+	git init stage &&
+	>tmpdirs &&
+	(
+		cd stage &&
+		echo "* filter=lstmp" >.gitattributes &&
+		list="ls -d .git/objects/tmp_objdir-* >>../tmpdirs" &&
+		git config filter.lstmp.clean "$list 2>/dev/null; cat" &&
+		echo one >one &&
+		git add one &&
+		test_must_be_empty ../tmpdirs &&
+		echo two >two &&
+		git $BATCH_CONFIGURATION add two &&
+		test_grep tmp_objdir-transaction- ../tmpdirs &&
+		git cat-file -e :two
+	)
+'
+
 test_done
