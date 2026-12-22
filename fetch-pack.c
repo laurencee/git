@@ -54,6 +54,14 @@ static const char *alternate_shallow_file;
 static struct strbuf fsck_msg_types = STRBUF_INIT;
 static struct string_list uri_protocols = STRING_LIST_INIT_DUP;
 
+/*
+ * Refs hidden by fetch.hideRefs, which negotiation ignores unless they
+ * are given as negotiation tips.  Unlike the connectivity check after
+ * the fetch, negotiation ignores transfer.hideRefs, which is usually
+ * meant for serving.
+ */
+static struct strvec fetch_hidden_refs = STRVEC_INIT;
+
 /* Remember to update object flag allocation in object.h */
 #define COMPLETE	(1U << 0)
 #define ALTERNATE	(1U << 1)
@@ -188,8 +196,16 @@ static int rev_list_insert_ref(struct fetch_negotiator *negotiator,
 	return 0;
 }
 
+static int ref_is_hidden_from_fetch(const char *refname)
+{
+	return ref_is_hidden(strip_namespace(refname), refname,
+			     &fetch_hidden_refs);
+}
+
 static int rev_list_insert_ref_oid(const struct reference *ref, void *cb_data)
 {
+	if (ref_is_hidden_from_fetch(ref->name))
+		return 0;
 	return rev_list_insert_ref(cb_data, ref->oid);
 }
 
@@ -658,6 +674,8 @@ static int mark_complete(const struct object_id *oid)
 
 static int mark_complete_oid(const struct reference *ref, void *cb_data UNUSED)
 {
+	if (ref_is_hidden_from_fetch(ref->name))
+		return 0;
 	return mark_complete(ref->oid);
 }
 
@@ -1970,6 +1988,10 @@ static int fetch_pack_config_cb(const char *var, const char *value,
 				const struct config_context *ctx, void *cb)
 {
 	int ret = fetch_pack_fsck_config(var, value, &fsck_msg_types);
+
+	if (!strcmp(var, "fetch.hiderefs"))
+		return parse_hide_refs_config(var, value, "fetch",
+					      &fetch_hidden_refs);
 	if (ret > 0)
 		return git_default_config(var, value, ctx, cb);
 

@@ -1599,6 +1599,25 @@ test_expect_success 'up-to-date fetch into hidden refs checks connectivity' '
 	test_subcommand_flex git rev-list --objects <hide-peer.trace
 '
 
+test_expect_success 'fetch negotiation ignores hidden refs' '
+	hidden=$(git -C noop-dst commit-tree -p HEAD -m hidden HEAD^{tree}) &&
+	git -C noop-dst update-ref refs/t3/hidden $hidden &&
+	test_commit -C noop-src --no-tag noop-hidden &&
+	GIT_TRACE_PACKET="$PWD/hidden.packet" \
+		git -C noop-dst -c fetch.hideRefs=refs/t3/ fetch &&
+	test_grep ! "have $hidden" hidden.packet &&
+	git -C noop-src rev-parse HEAD >expect &&
+	git -C noop-dst rev-parse origin/HEAD >actual &&
+	test_cmp expect actual &&
+	test_commit -C noop-src --no-tag noop-visible &&
+	GIT_TRACE_PACKET="$PWD/visible.packet" git -C noop-dst fetch &&
+	test_grep "have $hidden" visible.packet &&
+	test_commit -C noop-src --no-tag noop-transfer &&
+	GIT_TRACE_PACKET="$PWD/transfer.packet" \
+		git -C noop-dst -c transfer.hideRefs=refs/t3/ fetch &&
+	test_grep "have $hidden" transfer.packet
+'
+
 test_expect_success 'prepare source branch' '
 	echo one >onebranch &&
 	git checkout --orphan onebranch &&

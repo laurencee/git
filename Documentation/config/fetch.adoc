@@ -79,6 +79,21 @@
 See also the `--negotiate-only` and `--negotiation-restrict` options to
 linkgit:git-fetch[1].
 
+`fetch.hideRefs`::
+	Local refs that `git fetch` leaves out of negotiation with the
+	server, using the pattern syntax of `transfer.hideRefs`.  The
+	walk of commits to offer to the server does not start from these
+	refs, and their tips do not count as objects the repository
+	already has.  Tips given with `--negotiation-restrict` or
+	`--negotiation-include` are still used.  Hiding many refs that
+	do not help a fetch, such as tool checkpoints, makes negotiation
+	faster, but objects reachable only from hidden refs may be
+	downloaded again.
++
+The connectivity check after a fetch does not stop its walk at refs
+hidden by this variable or by `transfer.hideRefs`.  Negotiation ignores
+`transfer.hideRefs`.
+
 `fetch.showForcedUpdates`::
 	Set to `false` to enable `--no-show-forced-updates` in
 	linkgit:git-fetch[1] and linkgit:git-pull[1] commands.
