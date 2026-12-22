@@ -355,4 +355,25 @@ test_expect_success 'totally broken helper reports failure message' '
 	test_grep aborted stderr
 '
 
+test_expect_success 'helper only on PATH runs through git' '
+	GIT_TRACE2_EVENT="$PWD/path.trace" git -C local fetch &&
+	test_grep "\"argv\":\[\"git\",\"remote-testgit\"" path.trace &&
+	test_grep "\"child_class\":\"dashed\"" path.trace
+'
+
+test_expect_success 'missing helper reports failure message' '
+	test_must_fail git ls-remote nosuchhelper://example.com/foo.git \
+		2>stderr &&
+	test_grep "remote-nosuchhelper.* is not a git command" stderr &&
+	test_grep aborted stderr
+'
+
+test_expect_success LIBCURL 'helper in the exec path runs without git' '
+	test_must_fail env GIT_TRACE2_EVENT="$PWD/https.trace" \
+		git ls-remote https://127.0.0.1:1/foo.git &&
+	test_grep "remote-https\",.*\"argv\":\[\"[^\"]*git-remote-https" \
+		https.trace &&
+	test_grep ! "\"child_class\":\"dashed\"" https.trace
+'
+
 test_done

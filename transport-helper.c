@@ -6,7 +6,9 @@
 #include "run-command.h"
 #include "commit.h"
 #include "environment.h"
+#include "exec-cmd.h"
 #include "gettext.h"
+#include "hashmap.h"
 #include "hex.h"
 #include "object-name.h"
 #include "repository.h"
@@ -128,11 +130,36 @@ static void do_take_over(struct transport *transport)
 
 static void standard_options(struct transport *t);
 
+/*
+ * Return the path of "git-remote-<name>" in the exec path, or NULL if
+ * there is none.  Running it directly saves the "git" process that
+ * "git remote-<name>" would start only to run the same program.  "git"
+ * runs its builtin helpers before any program of the same name.
+ */
+static char *exec_path_helper(const char *name)
+{
+	struct strbuf path = STRBUF_INIT;
+
+	if (has_dir_sep(name) || !strcmp(name, "ext") || !strcmp(name, "fd"))
+		return NULL;
+
+	strbuf_addf(&path, "%s/git-remote-%s", git_exec_path(), name);
+#ifdef STRIP_EXTENSION
+	strbuf_addstr(&path, STRIP_EXTENSION);
+#endif
+	if (!is_executable(path.buf)) {
+		strbuf_release(&path);
+		return NULL;
+	}
+	return strbuf_detach(&path, NULL);
+}
+
 static struct child_process *get_helper(struct transport *transport)
 {
 	struct helper_data *data = transport->data;
 	struct strbuf buf = STRBUF_INIT;
 	struct child_process *helper;
+	char *program;
 	int duped;
 	int code;
 
@@ -144,17 +171,26 @@ static struct child_process *get_helper(struct transport *transport)
 	helper->in = -1;
 	helper->out = -1;
 	helper->err = 0;
-	strvec_pushf(&helper->args, "remote-%s", data->name);
+	program = exec_path_helper(data->name);
+	if (program) {
+		strvec_push_nodup(&helper->args, program);
+		/* "git" would have done this before running the helper */
+		setup_path();
+	} else {
+		strvec_pushf(&helper->args, "remote-%s", data->name);
+		helper->git_cmd = 1;
+	}
 	strvec_push(&helper->args, transport->remote->name);
 	strvec_push(&helper->args, remove_ext_force(transport->url));
-	helper->git_cmd = 1;
 	helper->silent_exec_failure = 1;
 
 	if (have_git_dir())
 		strvec_pushf(&helper->env, "%s=%s",
 			     GIT_DIR_ENVIRONMENT, repo_get_git_dir(the_repository));
 
-	helper->trace2_child_class = helper->args.v[0]; /* "remote-<name>" */
+	strbuf_addf(&buf, "remote-%s", data->name);
+	helper->trace2_child_class = strintern(buf.buf);
+	strbuf_reset(&buf);
 
 	code = start_command(helper);
 	if (code < 0 && errno == ENOENT)
