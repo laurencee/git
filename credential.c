@@ -311,12 +311,37 @@ int credential_has_capability(const struct credential_capability *capa,
 	}
 }
 
-int credential_read(struct credential *c, FILE *fp,
-		    enum credential_op_type op_type)
+/* strbuf_getline() from fp, or if it is NULL, from buf at *pos. */
+static int credential_getline(struct strbuf *line, FILE *fp,
+			      const struct strbuf *buf, size_t *pos)
+{
+	const char *start, *eol;
+	size_t len;
+
+	if (fp)
+		return strbuf_getline(line, fp);
+	if (*pos >= buf->len)
+		return EOF;
+
+	start = buf->buf + *pos;
+	eol = memchr(start, '\n', buf->len - *pos);
+	len = eol ? eol - start : buf->len - *pos;
+	strbuf_reset(line);
+	strbuf_add(line, start, len);
+	*pos += eol ? len + 1 : len;
+	if (eol && line->len && line->buf[line->len - 1] == '\r')
+		strbuf_setlen(line, line->len - 1);
+	return 0;
+}
+
+static int credential_read_from(struct credential *c, FILE *fp,
+				const struct strbuf *buf,
+				enum credential_op_type op_type)
 {
 	struct strbuf line = STRBUF_INIT;
+	size_t pos = 0;
 
-	while (strbuf_getline(&line, fp) != EOF) {
+	while (credential_getline(&line, fp, buf, &pos) != EOF) {
 		char *key = line.buf;
 		char *value = strchr(key, '=');
 
@@ -392,8 +417,15 @@ int credential_read(struct credential *c, FILE *fp,
 	return 0;
 }
 
+int credential_read(struct credential *c, FILE *fp,
+		    enum credential_op_type op_type)
+{
+	return credential_read_from(c, fp, NULL, op_type);
+}
+
 static void credential_write_item(const struct credential *c,
-				  FILE *fp, const char *key, const char *value,
+				  struct strbuf *buf,
+				  const char *key, const char *value,
 				  int required)
 {
 	if (!value && required)
@@ -406,44 +438,58 @@ static void credential_write_item(const struct credential *c,
 		die("credential value for %s contains carriage return\n"
 		    "If this is intended, set `credential.protectProtocol=false`",
 		    key);
-	fprintf(fp, "%s=%s\n", key, value);
+	strbuf_addf(buf, "%s=%s\n", key, value);
+}
+
+static void credential_write_to(const struct credential *c,
+				struct strbuf *buf,
+				enum credential_op_type op_type)
+{
+	if (credential_has_capability(&c->capa_authtype, op_type))
+		credential_write_item(c, buf, "capability[]", "authtype", 0);
+	if (credential_has_capability(&c->capa_state, op_type))
+		credential_write_item(c, buf, "capability[]", "state", 0);
+
+	if (credential_has_capability(&c->capa_authtype, op_type)) {
+		credential_write_item(c, buf, "authtype", c->authtype, 0);
+		credential_write_item(c, buf, "credential", c->credential, 0);
+		if (c->ephemeral)
+			credential_write_item(c, buf, "ephemeral", "1", 0);
+	}
+	if (c->ntlm_suppressed)
+		credential_write_item(c, buf, "ntlm", "suppressed", 0);
+	credential_write_item(c, buf, "protocol", c->protocol, 1);
+	credential_write_item(c, buf, "host", c->host, 1);
+	credential_write_item(c, buf, "path", c->path, 0);
+	credential_write_item(c, buf, "username", c->username, 0);
+	credential_write_item(c, buf, "password", c->password, 0);
+	credential_write_item(c, buf, "oauth_refresh_token",
+			      c->oauth_refresh_token, 0);
+	if (c->password_expiry_utc != TIME_MAX) {
+		char *s = xstrfmt("%"PRItime, c->password_expiry_utc);
+		credential_write_item(c, buf, "password_expiry_utc", s, 0);
+		free(s);
+	}
+	for (size_t i = 0; i < c->wwwauth_headers.nr; i++)
+		credential_write_item(c, buf, "wwwauth[]",
+				      c->wwwauth_headers.v[i], 0);
+	if (credential_has_capability(&c->capa_state, op_type)) {
+		if (c->multistage)
+			credential_write_item(c, buf, "continue", "1", 0);
+		for (size_t i = 0; i < c->state_headers_to_send.nr; i++)
+			credential_write_item(c, buf, "state[]",
+					      c->state_headers_to_send.v[i], 0);
+	}
 }
 
 void credential_write(const struct credential *c, FILE *fp,
 		      enum credential_op_type op_type)
 {
-	if (credential_has_capability(&c->capa_authtype, op_type))
-		credential_write_item(c, fp, "capability[]", "authtype", 0);
-	if (credential_has_capability(&c->capa_state, op_type))
-		credential_write_item(c, fp, "capability[]", "state", 0);
+	struct strbuf buf = STRBUF_INIT;
 
-	if (credential_has_capability(&c->capa_authtype, op_type)) {
-		credential_write_item(c, fp, "authtype", c->authtype, 0);
-		credential_write_item(c, fp, "credential", c->credential, 0);
-		if (c->ephemeral)
-			credential_write_item(c, fp, "ephemeral", "1", 0);
-	}
-	if (c->ntlm_suppressed)
-		credential_write_item(c, fp, "ntlm", "suppressed", 0);
-	credential_write_item(c, fp, "protocol", c->protocol, 1);
-	credential_write_item(c, fp, "host", c->host, 1);
-	credential_write_item(c, fp, "path", c->path, 0);
-	credential_write_item(c, fp, "username", c->username, 0);
-	credential_write_item(c, fp, "password", c->password, 0);
-	credential_write_item(c, fp, "oauth_refresh_token", c->oauth_refresh_token, 0);
-	if (c->password_expiry_utc != TIME_MAX) {
-		char *s = xstrfmt("%"PRItime, c->password_expiry_utc);
-		credential_write_item(c, fp, "password_expiry_utc", s, 0);
-		free(s);
-	}
-	for (size_t i = 0; i < c->wwwauth_headers.nr; i++)
-		credential_write_item(c, fp, "wwwauth[]", c->wwwauth_headers.v[i], 0);
-	if (credential_has_capability(&c->capa_state, op_type)) {
-		if (c->multistage)
-			credential_write_item(c, fp, "continue", "1", 0);
-		for (size_t i = 0; i < c->state_headers_to_send.nr; i++)
-			credential_write_item(c, fp, "state[]", c->state_headers_to_send.v[i], 0);
-	}
+	credential_write_to(c, &buf, op_type);
+	fwrite(buf.buf, 1, buf.len, fp);
+	strbuf_release(&buf);
 }
 
 static int run_credential_helper(struct credential *c,
