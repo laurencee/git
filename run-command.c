@@ -13,6 +13,7 @@
 #include "string-list.h"
 #include "trace.h"
 #include "trace2.h"
+#include "url.h"
 #include "quote.h"
 #include "config.h"
 #include "packfile.h"
@@ -288,6 +289,100 @@ char *git_shell_path(void)
 	return p;
 #endif
 }
+
+#ifdef GIT_WINDOWS_NATIVE
+/*
+ * Reserved words and builtins that the shell does not run as a program, or
+ * runs differently from a program of the same name.
+ */
+static const char *const shell_only_words[] = {
+	"!", "case", "coproc", "do", "done", "elif", "else", "esac", "fi",
+	"for", "function", "if", "in", "select", "then", "time", "until",
+	"while", ".", ":", "alias", "bg", "bind", "break", "builtin",
+	"caller", "cd", "command", "compgen", "complete", "compopt",
+	"continue", "declare", "dirs", "disown", "echo", "enable", "eval",
+	"exec", "exit", "export", "false", "fc", "fg", "getopts", "hash",
+	"help", "history", "jobs", "kill", "let", "local", "logout",
+	"mapfile", "popd", "printf", "pushd", "pwd", "read", "readarray",
+	"readonly", "return", "set", "shift", "shopt", "source", "suspend",
+	"test", "times", "trap", "true", "type", "typeset", "ulimit",
+	"umask", "unalias", "unset", "wait",
+};
+
+/*
+ * Whether spawning name runs the program the shell would run: "<name>.exe"
+ * found through PATH, with no file named just <name> beside it, which the
+ * shell would pick instead.
+ */
+static int runs_exe_from_PATH(const char *name)
+{
+	char *path = locate_in_PATH(name);
+	const char *base;
+	size_t len;
+	int ret = 0;
+
+	if (!path)
+		return 0;
+	base = find_last_dir_sep(path);
+	base = base ? base + 1 : path;
+	len = strlen(base);
+	if (len > 4 && !strcasecmp(base + len - 4, ".exe") &&
+	    !strncasecmp(base, name, len - 4) &&
+	    (!name[len - 4] || !strcasecmp(name + len - 4, ".exe"))) {
+		path[strlen(path) - 4] = '\0';
+		ret = access(path, F_OK) != 0;
+	}
+
+	free(path);
+	return ret;
+}
+
+/*
+ * If the shell would run the command argv[0] as a program with arguments,
+ * because it is only plain words separated by spaces, put those words and
+ * the rest of argv into the empty out.  Running the program directly saves
+ * starting a shell, which is slow on Windows.  Words with a slash keep
+ * going through the shell, which converts POSIX paths for native programs.
+ * The program is looked up in our PATH, so a child environment that
+ * changes PATH keeps the shell.  So does an argument the program could
+ * receive differently: the shell converts POSIX paths for native programs,
+ * and MSYS2 programs expand some characters unless the shell starts them.
+ * Neither changes a valid URL.
+ */
+static int split_simple_command(struct strvec *out, const char **argv,
+				const struct strvec *env)
+{
+	const char *cmd = argv[0];
+
+	if (!strchr(cmd, ' ') ||
+	    strcspn(cmd, "|&;<>()$`\\\"'\t\n\r\v\f*?[]{}#~=%/") !=
+	    strlen(cmd))
+		return 0;
+	for (size_t i = 0; i < env->nr; i++)
+		if (istarts_with(env->v[i], "PATH=") ||
+		    !strcasecmp(env->v[i], "PATH"))
+			return 0;
+	for (size_t i = 1; argv[i]; i++)
+		if (strpbrk(argv[i], "/\\~*?[]{}'\"") && !is_url(argv[i]))
+			return 0;
+
+	strvec_split(out, cmd);
+	if (!out->nr)
+		goto fail;
+	for (size_t i = 0; i < ARRAY_SIZE(shell_only_words); i++)
+		if (!strcmp(out->v[0], shell_only_words[i]))
+			goto fail;
+	if (!runs_exe_from_PATH(out->v[0]))
+		goto fail;
+
+	strvec_pushv(out, argv + 1);
+	return 1;
+
+fail:
+	strvec_clear(out);
+	return 0;
+}
+#endif
 
 static const char **prepare_shell_cmd(struct strvec *out, const char **argv)
 {
@@ -948,16 +1043,15 @@ end_of_spawn:
 	if (cmd->git_cmd)
 		cmd->args.v = prepare_git_cmd(&nargv, sargv);
 	else if (cmd->use_shell) {
-		const char **shell_argv = prepare_shell_cmd(&nargv, sargv);
-
-		if (!shell_argv) {
+		if (!split_simple_command(&nargv, sargv, &cmd->env) &&
+		    !prepare_shell_cmd(&nargv, sargv)) {
 			cmd->pid = -1;
 			failed_errno = errno;
 			if (!cmd->silent_exec_failure)
 				error(_("cannot find 'sh' in PATH"));
 			goto cleanup_mingw;
 		}
-		cmd->args.v = shell_argv;
+		cmd->args.v = nargv.v;
 	}
 
 	trace_argv_printf(cmd->args.v, "trace: start_command:");

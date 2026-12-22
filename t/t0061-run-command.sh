@@ -362,4 +362,59 @@ test_expect_success MINGW 'can spawn .bat with argv[0] containing spaces' '
 	test_grep "arg with spaces" out
 '
 
+test_expect_success MINGW 'simple shell commands run without a shell' '
+	test_config alias.len "!expr  length" &&
+	GIT_TRACE="$PWD/trace" git len abc >actual &&
+	echo 3 >expect &&
+	test_cmp expect actual &&
+	test_grep "start_command: expr length abc" trace &&
+
+	rm trace &&
+	GIT_TRACE="$PWD/trace" git len https://a.invalid/b >actual &&
+	echo 19 >expect &&
+	test_cmp expect actual &&
+	test_grep "start_command: expr length https://a.invalid/b" trace &&
+
+	git len "~" >actual &&
+	echo 1 >expect &&
+	test_cmp expect actual
+'
+
+test_expect_success MINGW 'simple shell commands get POSIX paths converted' '
+	test_when_finished "git rm -f --cached added" &&
+	echo added >added &&
+	git add added &&
+	GIT_EXTERNAL_DIFF="git rev-parse --sq-quote" \
+		git diff --cached -- added >actual &&
+	test_grep "nul" actual &&
+	test_grep ! "/dev/null" actual
+'
+
+test_expect_success MINGW 'scripts and POSIX paths still run through a shell' '
+	write_script simple-cmd <<-\EOF &&
+	printf "%s\n" "$@"
+	EOF
+	test_config alias.script "!simple-cmd first" &&
+	PATH="$PWD:$PATH" GIT_TRACE="$PWD/trace" git script second >actual &&
+	printf "%s\n" first second >expect &&
+	test_cmp expect actual &&
+	test_grep "start_command: .*sh.* -c " trace &&
+
+	rm trace &&
+	test_config alias.posix "!/usr/bin/expr length" &&
+	GIT_TRACE="$PWD/trace" git posix abc >actual &&
+	echo 3 >expect &&
+	test_cmp expect actual &&
+	test_grep "start_command: .*sh.* -c " trace
+'
+
+test_expect_success 'shell builtins and syntax still run through a shell' '
+	rm -f trace &&
+	test_config alias.builtin "!echo first" &&
+	GIT_TRACE="$PWD/trace" git builtin second >actual &&
+	echo first second >expect &&
+	test_cmp expect actual &&
+	test_grep "start_command: .*sh.* -c " trace
+'
+
 test_done
