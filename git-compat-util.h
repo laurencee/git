@@ -223,6 +223,10 @@ static inline int noop_core_config(const char *var UNUSED,
 #define platform_core_config noop_core_config
 #endif
 
+#ifndef platform_setlocale_ctype
+#define platform_setlocale_ctype() setlocale(LC_CTYPE, "")
+#endif
+
 #ifndef has_dos_drive_prefix
 static inline int git_has_dos_drive_prefix(const char *path UNUSED)
 {

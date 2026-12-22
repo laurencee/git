@@ -8,6 +8,9 @@ int mingw_core_config(const char *var, const char *value,
 		      const struct config_context *ctx, void *cb);
 #define platform_core_config mingw_core_config
 
+void mingw_setlocale_ctype(void);
+#define platform_setlocale_ctype mingw_setlocale_ctype
+
 #ifndef NO_OPENSSL
 #include <openssl/ssl.h>
 static inline int mingw_SSL_set_fd(SSL *ssl, int fd)

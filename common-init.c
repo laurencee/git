@@ -66,7 +66,7 @@ void init_git(const char **argv)
 
 	git_resolve_executable_dir(argv[0]);
 
-	setlocale(LC_CTYPE, "");
+	platform_setlocale_ctype();
 	git_setup_gettext();
 
 	initialize_repository(the_repository);

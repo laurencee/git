@@ -4098,6 +4098,23 @@ static void setup_windows_environment(void)
 		setenv("LC_CTYPE", "C.UTF-8", 1);
 }
 
+/*
+ * Neither the CRT nor libintl knows the name "C.UTF-8", which Git sets
+ * itself and passes on to its child processes.  setlocale(LC_CTYPE, "")
+ * then looks up the user's locale by enumerating all system locales,
+ * which noticeably slows down every process.  The UCRT's ".UTF-8" selects
+ * the user's locale with UTF-8, which is what "C.UTF-8" asks for, without
+ * that lookup.
+ */
+void mingw_setlocale_ctype(void)
+{
+	const char *ctype = getenv("LC_CTYPE");
+
+	if (getenv("LC_ALL") || getenv("LANG") || !ctype ||
+	    strcmp(ctype, "C.UTF-8") || !_wsetlocale(LC_CTYPE, L".UTF-8"))
+		setlocale(LC_CTYPE, "");
+}
+
 int mingw_platform_has_symlinks(void)
 {
 	static int has_symlinks = -1;
