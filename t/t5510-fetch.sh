@@ -1551,6 +1551,54 @@ do
 	'
 done
 
+test_expect_success 'up-to-date fetch skips the connectivity check' '
+	git init noop-src &&
+	test_commit -C noop-src --no-tag noop-one &&
+	test_commit -C noop-src --no-tag noop-two &&
+	git clone noop-src noop-dst &&
+	GIT_TRACE2_EVENT="$PWD/noop.trace" git -C noop-dst fetch &&
+	test_subcommand_flex ! git rev-list --objects <noop.trace
+'
+
+test_expect_success 'fetch of a local non-tip commit checks connectivity' '
+	git -C noop-src branch noop-older HEAD^ &&
+	GIT_TRACE2_EVENT="$PWD/older.trace" git -C noop-dst fetch &&
+	test_subcommand_flex git rev-list --objects <older.trace &&
+	git -C noop-src rev-parse noop-older >expect &&
+	git -C noop-dst rev-parse origin/noop-older >actual &&
+	test_cmp expect actual
+'
+
+test_expect_success 'up-to-date fetch with fsckObjects checks connectivity' '
+	GIT_TRACE2_EVENT="$PWD/fsck.trace" \
+		git -C noop-dst -c fetch.fsckObjects=true fetch &&
+	test_subcommand_flex git rev-list --objects <fsck.trace
+'
+
+test_expect_success 'up-to-date fetch with alternates checks connectivity' '
+	git clone --shared noop-src noop-shared &&
+	GIT_TRACE2_EVENT="$PWD/shared.trace" git -C noop-shared fetch &&
+	test_subcommand_flex git rev-list --objects <shared.trace
+'
+
+test_expect_success 'up-to-date shallow fetch checks connectivity' '
+	git clone --depth=1 "file://$PWD/noop-src" noop-shallow &&
+	GIT_TRACE2_EVENT="$PWD/shallow.trace" git -C noop-shallow fetch &&
+	test_subcommand_flex git rev-list --objects <shallow.trace
+'
+
+test_expect_success 'up-to-date fetch with other refs hidden skips the check' '
+	GIT_TRACE2_EVENT="$PWD/hide-other.trace" \
+		git -C noop-dst -c fetch.hideRefs=refs/t3/ fetch &&
+	test_subcommand_flex ! git rev-list --objects <hide-other.trace
+'
+
+test_expect_success 'up-to-date fetch into hidden refs checks connectivity' '
+	GIT_TRACE2_EVENT="$PWD/hide-peer.trace" \
+		git -C noop-dst -c transfer.hideRefs=refs/remotes/ fetch &&
+	test_subcommand_flex git rev-list --objects <hide-peer.trace
+'
+
 test_expect_success 'prepare source branch' '
 	echo one >onebranch &&
 	git checkout --orphan onebranch &&

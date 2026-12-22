@@ -21,6 +21,7 @@
 #include "commit.h"
 #include "string-list.h"
 #include "remote.h"
+#include "revision.h"
 #include "transport.h"
 #include "run-command.h"
 #include "parse-options.h"
@@ -28,6 +29,7 @@
 #include "submodule-config.h"
 #include "submodule.h"
 #include "connected.h"
+#include "fetch-pack.h"
 #include "strvec.h"
 #include "utf8.h"
 #include "pager.h"
@@ -1392,6 +1394,50 @@ static int store_updated_refs(struct display_state *display_state,
 }
 
 /*
+ * Whether each tip in the ref map is already the value of one of our
+ * refs, so that "rev-list --not --exclude-hidden=fetch --all" in
+ * check_connected() would exclude every tip and have nothing to walk.
+ * get_ref_map() set each peer ref's old_oid to the value its local ref
+ * had; a hidden peer ref does not count, as the walk does not exclude
+ * it.  Each tip must also parse, as the walk would fail on a corrupt
+ * one.  Return 0 in any case where the full check does more than that
+ * walk.
+ */
+static int tips_are_local_ref_values(struct ref *ref_map)
+{
+	struct ref_exclusions hidden = REF_EXCLUSIONS_INIT;
+	struct oidset local = OIDSET_INIT;
+	struct ref *r;
+	int ret = 1;
+
+	if (is_repository_shallow(the_repository) ||
+	    repo_has_promisor_remote(the_repository) ||
+	    odb_has_alternates(the_repository->objects) ||
+	    fetch_pack_fsck_objects())
+		return 0;
+
+	exclude_hidden_refs(&hidden, "fetch");
+	for (r = ref_map; r; r = r->next) {
+		const struct ref *peer = r->peer_ref;
+
+		if (peer && oideq(&r->old_oid, &peer->old_oid) &&
+		    !ref_excluded(&hidden, peer->name))
+			oidset_insert(&local, &r->old_oid);
+	}
+	for (r = ref_map; r; r = r->next) {
+		if (!oidset_contains(&local, &r->old_oid) ||
+		    !parse_object(the_repository, &r->old_oid)) {
+			ret = 0;
+			break;
+		}
+	}
+
+	oidset_clear(&local);
+	clear_ref_exclusions(&hidden);
+	return ret;
+}
+
+/*
  * We would want to bypass the object transfer altogether if
  * everything we are going to fetch already exists and is connected
  * locally.
@@ -1429,6 +1475,9 @@ static int check_exist_and_connected(struct ref *ref_map)
 				    ODB_HAS_OBJECT_RECHECK_PACKED))
 			return -1;
 	}
+
+	if (tips_are_local_ref_values(ref_map))
+		return 0;
 
 	opt.quiet = 1;
 	opt.exclude_hidden_refs_section = "fetch";
