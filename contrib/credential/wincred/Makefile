@@ -12,8 +12,9 @@ CFLAGS ?= -O2 -Wall
 INSTALL ?= install
 RM ?= rm -f
 
-git-credential-wincred.exe: git-credential-wincred.c
-	$(LINK.c) -o $@ $^ $(LDFLAGS) $(LDLIBS)
+git-credential-wincred.exe: git-credential-wincred.c \
+		../../../compat/win32/credman.c ../../../compat/win32/credman.h
+	$(LINK.c) -o $@ $< $(LDFLAGS) $(LDLIBS)
 
 install: git-credential-wincred.exe
 	$(INSTALL) -d -m 755 $(DESTDIR)$(gitexecdir)
