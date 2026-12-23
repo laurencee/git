@@ -36,6 +36,7 @@ test_expect_success 'setup' '
 	mkdir bin &&
 	write_script bin/git-lfs <<-EOF &&
 	printf "%s" "\$GIT_LFS_REPO_INFO" >"$(pwd)/lfs-started"
+	{ echo "\${PWD##*/}" && env | grep "^GIT_DIR=\|^GIT_PREFIX="; } >"$(pwd)/lfs-place"
 	exit 1
 	EOF
 	PATH="$PWD/bin:$PATH" &&
@@ -275,6 +276,73 @@ test_expect_success 'tell the pre-push hook about the repository' '
 	test_cmp expect lfs-started &&
 	test_grep "GIT_LFS_REPO_INFO=<redacted>" trace &&
 	test_grep ! "lfs.repositoryformatversion" trace
+'
+
+test_expect_success 'tell "git lfs" about the repository' '
+	test_when_finished "rm -rf outside && git worktree remove -f linked" &&
+	lfs_repo_info 0 0 0 >expect &&
+	expect_filter_needed git lfs env &&
+	test_cmp expect lfs-started &&
+
+	git worktree add --no-checkout linked &&
+	(cd linked && lfs_repo_info 0 0 0) >expect &&
+	expect_filter_needed git -C linked lfs env &&
+	test_cmp expect lfs-started &&
+
+	mkdir outside &&
+	expect_filter_needed git -C outside lfs env &&
+	test_must_be_empty lfs-started
+'
+
+test_expect_success 'start "git lfs" with an unchanged directory and environment' '
+	test_when_finished "git worktree remove -f linked" &&
+	git worktree add --no-checkout linked &&
+	echo linked >expect &&
+	expect_filter_needed git -C linked lfs env &&
+	test_cmp expect lfs-place &&
+
+	echo "${PWD##*/}" >expect &&
+	expect_filter_needed git lfs env &&
+	test_cmp expect lfs-place &&
+	test_config core.worktree "$(pwd)/.." &&
+	expect_filter_needed git lfs env &&
+	test_cmp expect lfs-place &&
+	test_must_be_empty lfs-started &&
+
+	# Git ignores this file without extensions.worktreeConfig.
+	git config --unset core.worktree &&
+	test_when_finished "rm -f .git/config.worktree" &&
+	echo "[broken" >.git/config.worktree &&
+	expect_filter_needed git lfs env &&
+	test_cmp expect lfs-place &&
+	rm .git/config.worktree &&
+
+	# "git sparse-checkout" moves core.worktree to it.
+	test_config extensions.worktreeConfig true &&
+	git config --worktree core.worktree "$(pwd)/.." &&
+	expect_filter_needed git lfs env &&
+	test_cmp expect lfs-place &&
+	test_must_be_empty lfs-started &&
+
+	rm .git/config.worktree &&
+	mv .git moved.git &&
+	echo "gitdir: missing" >.git &&
+	test_when_finished "rm .git && mv moved.git .git" &&
+	expect_filter_needed git lfs env &&
+	test_cmp expect lfs-place &&
+	test_must_be_empty lfs-started
+'
+
+test_expect_success MINGW 'start "git lfs" in a directory that is reached by a link' '
+	test_when_finished "cmd //c rmdir link && rm -rf real" &&
+	git init real &&
+	cmd //c "mklink /J link real" &&
+	echo link >expect &&
+	expect_filter_needed git -C link lfs env &&
+	test_cmp expect lfs-place &&
+	git -C real config core.bare true &&
+	expect_filter_needed git -C link lfs env &&
+	test_cmp expect lfs-place
 '
 
 test_expect_success 'tell the filter about a new clone' '

@@ -2,10 +2,12 @@
 
 #include "builtin.h"
 #include "config.h"
+#include "dir.h"
 #include "environment.h"
 #include "exec-cmd.h"
 #include "gettext.h"
 #include "help.h"
+#include "lfs-store.h"
 #include "object-file.h"
 #include "pager.h"
 #include "read-cache-ll.h"
@@ -791,6 +793,61 @@ static void handle_builtin(struct strvec *args)
 	}
 }
 
+static int find_moving_config(const char *var, const char *value,
+			      const struct config_context *ctx UNUSED,
+			      void *data)
+{
+	if (!strcmp(var, "core.worktree") ||
+	    (!strcmp(var, "core.bare") && git_parse_maybe_bool(value)))
+		*(int *)data = 1;
+	return 0;
+}
+
+/*
+ * Tell "git lfs" about the repository if it starts at the top of the working
+ * tree.
+ */
+static void add_lfs_repo_info(struct strvec *env)
+{
+	const char *gitdir;
+	char *info, *worktree_config;
+	int nongit, moves = 0, error_code;
+	const struct config_options opts = {
+		.error_action = CONFIG_ERROR_SILENT,
+	};
+
+	if (getenv(GIT_DIR_ENVIRONMENT) || getenv(GIT_WORK_TREE_ENVIRONMENT) ||
+	    getenv(GIT_PREFIX_ENVIRONMENT))
+		return;
+	gitdir = resolve_gitdir_gently(".git", &error_code);
+	if (!gitdir)
+		return;
+
+	/*
+	 * With these settings, the setup would change the current directory.
+	 * The early configuration does not include config.worktree, and Git may
+	 * ignore that file, so do not report syntax errors in it here.
+	 */
+	worktree_config = xstrfmt("%s/config.worktree", gitdir);
+	if (file_exists(worktree_config) &&
+	    git_config_from_file_with_options(find_moving_config,
+					      worktree_config, &moves,
+					      CONFIG_SCOPE_WORKTREE, &opts) < 0)
+		moves = 1;
+	free(worktree_config);
+	read_early_config(the_repository, find_moving_config, &moves);
+	if (moves)
+		return;
+
+	setup_git_directory_gently(the_repository, &nongit);
+	/* It may set these, but external commands do not receive them. */
+	strvec_pushl(env, GIT_DIR_ENVIRONMENT, GIT_PREFIX_ENVIRONMENT, NULL);
+
+	info = nongit ? NULL : lfs_repo_info(the_repository, 0);
+	if (info)
+		strvec_push_nodup(env, info);
+}
+
 static void execv_dashed_external(const char **argv)
 {
 	struct child_process cmd = CHILD_PROCESS_INIT;
@@ -806,6 +863,8 @@ static void execv_dashed_external(const char **argv)
 	cmd.wait_after_clean = 1;
 	cmd.silent_exec_failure = 1;
 	cmd.trace2_child_class = "dashed";
+	if (!strcmp(argv[0], "lfs"))
+		add_lfs_repo_info(&cmd.env);
 
 	trace2_cmd_name("_run_dashed_");
 
