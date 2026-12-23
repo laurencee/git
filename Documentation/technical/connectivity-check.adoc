@@ -129,6 +129,15 @@ topological order (ancestors first).  This all happens inside
 the same `rev-list` invocation, and the promisor fast path above
 still runs first.
 
+Small updates do not start `rev-list` at all.  The calling process
+first walks from the new tips to commits that existing references
+point at, and verifies the trees of the commits in between in the
+same way.  It leaves the check to `rev-list` if that fails or if
+the walk is not conclusive, for example when the new history starts
+at an older commit, so `rev-list` alone decides what is refused.
+Shallow repositories, partial clones and repositories with
+replacement objects always use `rev-list`.
+
 Trust model
 ~~~~~~~~~~~
 

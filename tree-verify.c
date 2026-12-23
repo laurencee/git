@@ -172,16 +172,22 @@ static int read_tree_object(struct object_database *odb,
 	return 0;
 }
 
-/* List the entries of a tree that are not yet known to be trusted. */
-static void list_untrusted_entries(struct verify_state *vs,
-				   const struct object_id *tree_oid,
-				   void *tree_buf, size_t tree_size,
-				   struct work_list *list)
+/*
+ * List the entries of a tree that are not yet known to be trusted. Returns -1
+ * if the tree is malformed.
+ */
+static int list_untrusted_entries(struct verify_state *vs,
+				  const struct object_id *tree_oid,
+				  void *tree_buf, size_t tree_size,
+				  struct work_list *list)
 {
 	struct name_entry *entry = &vs->entry;
 
-	init_tree_desc(&vs->desc, tree_oid, tree_buf, tree_size);
-	while (tree_entry(&vs->desc, entry)) {
+	if (init_tree_desc_gently(&vs->desc, tree_oid, tree_buf, tree_size, 0))
+		return -1;
+	while (vs->desc.size) {
+		if (!tree_entry_gently(&vs->desc, entry))
+			return -1;
 		if (S_ISGITLINK(entry->mode))
 			continue;
 		if (S_ISDIR(entry->mode)) {
@@ -197,6 +203,7 @@ static void list_untrusted_entries(struct verify_state *vs,
 		memset(&list->items[list->nr], 0, sizeof(list->items[0]));
 		list->items[list->nr++].entry = *entry;
 	}
+	return 0;
 }
 
 /*
@@ -211,6 +218,7 @@ static int scan_base_tree(struct repository *repo, struct verify_state *vs,
 	struct name_entry *entry = &vs->entry;
 	size_t wi = 0, base_size;
 	void *base_buf;
+	int ret;
 
 	if (expanded && !list->has_subtrees)
 		return 0;
@@ -225,9 +233,13 @@ static int scan_base_tree(struct repository *repo, struct verify_state *vs,
 	}
 
 	vs->trees_loaded++;
-	init_tree_desc(&vs->desc, base_oid, base_buf, base_size);
+	ret = init_tree_desc_gently(&vs->desc, base_oid, base_buf, base_size, 0);
 
-	while (tree_entry(&vs->desc, entry)) {
+	while (!ret && vs->desc.size) {
+		if (!tree_entry_gently(&vs->desc, entry)) {
+			ret = -1;
+			break;
+		}
 		if (S_ISGITLINK(entry->mode))
 			continue;
 
@@ -246,11 +258,11 @@ static int scan_base_tree(struct repository *repo, struct verify_state *vs,
 		}
 	}
 
-	if (!expanded)
+	if (!ret && !expanded)
 		tree_map_add(vs->trees, base_oid, TREE_EXPANDED);
 
 	free(base_buf);
-	return 0;
+	return ret;
 }
 
 /*
@@ -306,7 +318,9 @@ static int verify_tree(struct repository *repo,
 	}
 
 	vs->trees_loaded++;
-	list_untrusted_entries(vs, tree_oid, tree_buf, tree_size, &list);
+	ret = list_untrusted_entries(vs, tree_oid, tree_buf, tree_size, &list);
+	if (ret)
+		goto done;
 
 	/* Scan the base trees, unless nothing is left to verify. */
 	for (i = 0; list.nr && i < trusted_bases->nr; i++) {

@@ -732,7 +732,58 @@ test_expect_success 'push uses incremental when configured' '
 	git -C src push ../dst base:refs/heads/main &&
 	set_connectivity_check dst incremental &&
 	run_traced git -C src push ../dst main &&
-	expect_mode incremental
+	expect_mode incremental &&
+	test_grep ! "\"rev-list\"" trace
+'
+
+# Push $1 from src to main in dst, but send only the objects named on stdin.
+push_objects () {
+	old=$(git -C dst rev-parse main) &&
+	{
+		echo "$old $(git -C src rev-parse $1) refs/heads/main" |
+		test-tool pkt-line pack &&
+		printf 0000 &&
+		git -C src pack-objects -q --stdout
+	} >request &&
+	run_traced git receive-pack dst <request >out
+}
+
+at_base () {
+	git -C src rev-parse base >expect &&
+	git -C dst rev-parse main >actual &&
+	test_cmp expect actual
+}
+
+for missing in main^{tree} main:file.txt
+do
+	test_expect_success "push is refused without $missing" '
+		test_when_finished "rm -rf dst" &&
+		git init --bare dst &&
+		git -C src push ../dst base:refs/heads/main &&
+		set_connectivity_check dst incremental &&
+		omit=$(git -C src rev-parse $missing) &&
+		git -C src rev-parse main main^{tree} main:file.txt |
+		grep -v $omit |
+		push_objects main &&
+		at_base &&
+		grep "\"start\".*\"rev-list\"" trace >checks &&
+		grep "^error: missing" err >errors &&
+		test_line_count = $(wc -l <checks) errors
+	'
+done
+
+test_expect_success 'a corrupt commit leaves the check to rev-list' '
+	test_when_finished "rm -rf dst" &&
+	git init --bare dst &&
+	git -C src push ../dst base:refs/heads/main &&
+	set_connectivity_check dst incremental &&
+	commit=$(git -C src rev-parse main) &&
+	path=dst/objects/$(test_oid_to_path $commit) &&
+	mkdir -p "$(dirname "$path")" &&
+	echo garbage >"$path" &&
+	push_objects main </dev/null &&
+	test_grep "\"rev-list\"" trace &&
+	at_base
 '
 
 test_expect_success 'fetch uses incremental when configured' '
@@ -770,7 +821,8 @@ do
 		git -C src push ../dst base:refs/heads/main &&
 		set_connectivity_check dst $value &&
 		run_traced git -C src push ../dst main &&
-		expect_mode incremental
+		expect_mode incremental &&
+		test_grep ! "\"rev-list\"" trace
 	'
 done
 
