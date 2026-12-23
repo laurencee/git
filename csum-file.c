@@ -12,6 +12,7 @@
 #include "csum-file.h"
 #include "git-zlib.h"
 #include "hash.h"
+#include "run-command.h"
 #include "progress.h"
 
 static void verify_buffer_or_die(struct hashfile *f,
@@ -34,6 +35,7 @@ static void flush(struct hashfile *f, const void *buf, unsigned int count)
 		verify_buffer_or_die(f, buf, count);
 
 	if (write_in_full(f->fd, buf, count) < 0) {
+		check_pipe(errno);
 		if (errno == ENOSPC)
 			die("sha1 file '%s' write error. Out of diskspace", f->name);
 		die_errno("sha1 file '%s' write error", f->name);
