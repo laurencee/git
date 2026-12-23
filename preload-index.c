@@ -46,6 +46,26 @@ struct thread_data {
 	int t2_nr_lstat;
 };
 
+/* Below this number of files, starting threads takes longer than lstat(). */
+#define MIN_LSTATS_FOR_THREADS 50
+
+static bool may_need_lstat(const struct cache_entry *ce)
+{
+	return !ce_stage(ce) && !S_ISGITLINK(ce->ce_mode) && !ce_uptodate(ce) &&
+		!ce_skip_worktree(ce) && !(ce->ce_flags & CE_FSMONITOR_VALID);
+}
+
+static bool worth_starting_threads(const struct index_state *index)
+{
+	unsigned int nr = 0;
+
+	for (unsigned int i = 0; i < index->cache_nr; i++)
+		if (may_need_lstat(index->cache[i]) &&
+		    ++nr >= MIN_LSTATS_FOR_THREADS)
+			return true;
+	return false;
+}
+
 static void *preload_thread(void *_data)
 {
 	int nr, last_nr;
@@ -64,15 +84,7 @@ static void *preload_thread(void *_data)
 		struct cache_entry *ce = *cep++;
 		struct stat st;
 
-		if (ce_stage(ce))
-			continue;
-		if (S_ISGITLINK(ce->ce_mode))
-			continue;
-		if (ce_uptodate(ce))
-			continue;
-		if (ce_skip_worktree(ce))
-			continue;
-		if (ce->ce_flags & CE_FSMONITOR_VALID)
+		if (!may_need_lstat(ce))
 			continue;
 		if (p->progress && !(nr & 31)) {
 			struct progress_data *pd = p->progress;
@@ -127,6 +139,9 @@ void preload_index(struct index_state *index,
 	if ((index->cache_nr > 1) && (threads < 2) && git_env_bool("GIT_TEST_PRELOAD_INDEX", 0))
 		threads = 2;
 	if (threads < 2)
+		return;
+	if (!worth_starting_threads(index) &&
+	    !git_env_bool("GIT_TEST_PRELOAD_INDEX", 0))
 		return;
 
 	trace2_region_enter("index", "preload", NULL);
