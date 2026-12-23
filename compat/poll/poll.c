@@ -91,6 +91,12 @@ IsSocketHandle (HANDLE h)
   if (IsConsoleHandle (h))
     return FALSE;
 
+  /* Sockets are of the same type as pipes, but are not pipes.  Find out
+     without Winsock, as its DLL takes time to load.  */
+  if (GetFileType (h) != FILE_TYPE_PIPE ||
+      GetNamedPipeInfo (h, NULL, NULL, NULL, NULL))
+    return FALSE;
+
   /* Under Wine, it seems that getsockopt returns 0 for pipes too.
      WSAEnumNetworkEvents instead distinguishes the two correctly.  */
   ev.lNetworkEvents = 0xDEADBEEF;
@@ -341,6 +347,26 @@ reset_socket_events (struct pollfd *pfd, nfds_t nfd)
 }
 #endif
 
+#ifdef WIN32_NATIVE
+/* Wait for 1 ms, which SleepEx() would round up to the next timer tick.  */
+static void
+wait_before_retry (void)
+{
+  HANDLE timer = CreateWaitableTimerExW (NULL, NULL,
+					 CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+					 TIMER_MODIFY_STATE | SYNCHRONIZE);
+  /* Relative, in units of 100 ns.  */
+  LARGE_INTEGER due = { .QuadPart = -10000 };
+
+  /* Windows versions before 10 1803 have no such timers.  */
+  if (!timer || !SetWaitableTimer (timer, &due, 0, NULL, NULL, FALSE) ||
+      WaitForSingleObjectEx (timer, INFINITE, TRUE) == WAIT_FAILED)
+    SleepEx (1, TRUE);
+  if (timer)
+    CloseHandle (timer);
+}
+#endif
+
 int
 poll (struct pollfd *pfd, nfds_t nfd, int timeout)
 {
@@ -470,14 +496,13 @@ poll (struct pollfd *pfd, nfds_t nfd, int timeout)
   DWORD ret, wait_timeout, nhandles, orig_timeout = 0;
   ULONGLONG start = 0;
   fd_set rfds, wfds, xfds;
-  BOOL poll_again;
+  BOOL poll_again, have_socket = FALSE;
   MSG msg;
   int rc = 0;
   nfds_t i;
   /*
-   * Load the message-loop functions from user32 only when poll() runs, so
-   * that Git commands that never poll do not load user32 (and gdi32,
-   * win32u and imm32 with it) at start-up.
+   * Without user32 the process has no windows, so there are no messages to
+   * dispatch. Do not load it (and gdi32, win32u and imm32 with it) for that.
    */
   DECLARE_PROC_ADDR(user32.dll, DWORD, WINAPI, MsgWaitForMultipleObjects,
 		    DWORD, const HANDLE *, BOOL, DWORD, DWORD);
@@ -485,7 +510,8 @@ poll (struct pollfd *pfd, nfds_t nfd, int timeout)
 		    LPMSG, HWND, UINT, UINT, UINT);
   DECLARE_PROC_ADDR(user32.dll, BOOL, WINAPI, TranslateMessage, const MSG *);
   DECLARE_PROC_ADDR(user32.dll, LRESULT, WINAPI, DispatchMessageA, const MSG *);
-  int have_user32 = INIT_PROC_ADDR(MsgWaitForMultipleObjects) &&
+  int have_user32 = GetModuleHandleW(L"user32.dll") &&
+		    INIT_PROC_ADDR(MsgWaitForMultipleObjects) &&
 		    INIT_PROC_ADDR(PeekMessageA) &&
 		    INIT_PROC_ADDR(TranslateMessage) &&
 		    INIT_PROC_ADDR(DispatchMessageA);
@@ -528,6 +554,8 @@ restart:
       if (IsSocketHandle (h))
 	{
 	  int requested = FD_CLOSE;
+
+	  have_socket = TRUE;
 
 	  /* see above; socket handles are mapped onto select.  */
 	  if (sought & (POLLIN | POLLRDNORM))
@@ -572,7 +600,7 @@ restart:
 	}
     }
 
-  if (select (0, &rfds, &wfds, &xfds, &tv0) > 0)
+  if (have_socket && select (0, &rfds, &wfds, &xfds, &tv0) > 0)
     {
       /* Do MsgWaitForMultipleObjects anyway to dispatch messages, but
 	 no need to call select again.  */
@@ -613,7 +641,7 @@ restart:
 	break;
     }
 
-  if (poll_again)
+  if (have_socket && poll_again)
     select (0, &rfds, &wfds, &xfds, &tv0);
 
   /* Place a sentinel at the end of the array.  */
@@ -669,7 +697,7 @@ restart:
 
   if (!rc && timeout)
     {
-      SleepEx (1, TRUE);
+      wait_before_retry ();
       goto restart;
     }
 
