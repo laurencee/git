@@ -230,6 +230,11 @@ static unsigned long pack_size_limit;
 static int depth = 50;
 static int delta_search_threads;
 static int pack_to_stdout;
+
+/* Set while running in the process of another command. */
+static const char *revs_input;
+static int pack_output_fd = 1;
+
 static int sparse;
 static int thin;
 static int path_walk = -1;
@@ -1359,7 +1364,7 @@ static void write_pack_file(void)
 				.progress = progress_state,
 				.buffer_len = LARGE_PACKET_DATA_MAX - 1,
 			};
-			f = hashfd_ext(the_repository->hash_algo, 1,
+			f = hashfd_ext(the_repository->hash_algo, pack_output_fd,
 				       "<stdout>", &opts);
 		} else {
 			f = create_tmp_packfile(the_repository, &pack_tmp_name);
@@ -3212,7 +3217,7 @@ static void ll_find_deltas(struct object_entry **list, unsigned list_size,
 		return;
 	}
 	if (progress > pack_to_stdout)
-		fprintf_ln(stderr, _("Delta compression using up to %d threads"),
+		fprintf_ln(progress_stream(), _("Delta compression using up to %d threads"),
 			   delta_search_threads);
 	CALLOC_ARRAY(p, delta_search_threads);
 
@@ -3510,7 +3515,7 @@ static void ll_find_deltas_by_region(struct object_entry *list,
 	}
 
 	if (progress > pack_to_stdout)
-		fprintf_ln(stderr,
+		fprintf_ln(progress_stream(),
 			   Q_("Path-based delta compression using up to %d thread",
 			      "Path-based delta compression using up to %d threads",
 			      delta_search_threads),
@@ -4928,6 +4933,22 @@ static int get_object_list_path_walk(struct rev_info *revs)
 	return result;
 }
 
+static bool read_rev_line(char *line, size_t size)
+{
+	size_t len;
+
+	if (!revs_input)
+		return fgets(line, size, stdin);
+
+	len = strcspn(revs_input, "\n");
+	if (!*revs_input || len >= size)
+		return false;
+	memcpy(line, revs_input, len);
+	line[len] = '\0';
+	revs_input += len + !!revs_input[len];
+	return true;
+}
+
 static void get_object_list(struct rev_info *revs, struct strvec *argv)
 {
 	struct setup_revision_opt s_r_opt = {
@@ -4947,7 +4968,7 @@ static void get_object_list(struct rev_info *revs, struct strvec *argv)
 	save_warning = cfg->warn_on_object_refname_ambiguity;
 	cfg->warn_on_object_refname_ambiguity = 0;
 
-	while (fgets(line, sizeof(line), stdin) != NULL) {
+	while (read_rev_line(line, sizeof(line))) {
 		int len = strlen(line);
 		if (len && line[len - 1] == '\n')
 			line[--len] = 0;
@@ -5544,7 +5565,7 @@ int cmd_pack_objects(int argc,
 	trace2_region_leave("pack-objects", "write-pack-file", the_repository);
 
 	if (progress)
-		fprintf_ln(stderr,
+		fprintf_ln(progress_stream(),
 			   _("Total %"PRIu32" (delta %"PRIu32"),"
 			     " reused %"PRIu32" (delta %"PRIu32"),"
 			     " pack-reused %"PRIu32" (from %"PRIuMAX")"),
@@ -5566,4 +5587,22 @@ cleanup:
 	strvec_clear(&rp);
 
 	return 0;
+}
+
+int pack_objects_in_process(int argc, const char **argv,
+			    struct repository *repo, const char *revs, int fd,
+			    int progress_fd)
+{
+	int ret;
+
+	revs_input = revs;
+	pack_output_fd = fd;
+	if (progress_fd >= 0)
+		progress_file = xfdopen(progress_fd, "w");
+	clear_object_flags(repo, (1u << FLAG_BITS) - 1);
+	ret = cmd_pack_objects(argc, argv, NULL, repo);
+	if (progress_file)
+		fclose(progress_file);
+	progress_file = NULL;
+	return ret;
 }

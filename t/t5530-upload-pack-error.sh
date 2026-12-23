@@ -135,4 +135,61 @@ test_expect_success 'upload-pack ACKs repeated non-commit objects once only (pro
 	test_cmp expect actual.acks
 '
 
+test_expect_success 'upload-pack reports a damaged object to a client that has commits' '
+	test_when_finished "rm -rf damaged" &&
+	git init damaged &&
+	(
+		cd damaged &&
+		git config pack.threads 4 &&
+		test_commit base &&
+		for i in $(test_seq 8)
+		do
+			test-tool genrandom $i 4000 >file$i || return 1
+		done &&
+		git add . &&
+		git commit -m files &&
+		object=.git/objects/$(test_oid_to_path $(git rev-parse HEAD:file4)) &&
+		test_copy_bytes 3000 <$object >damaged &&
+		chmod +w $object &&
+		cat damaged >$object &&
+		test-tool pkt-line pack >request <<-EOF &&
+		command=fetch
+		object-format=$(test_oid algo)
+		0001
+		want $(git rev-parse HEAD)
+		have $(git rev-parse base)
+		done
+		0000
+		EOF
+		GIT_PROTOCOL=version=2 test_must_fail \
+			git upload-pack . <request >actual &&
+		test_grep -a "aborting due to possible repository corruption" \
+			actual
+	)
+'
+
+test_expect_success 'upload-pack serves two fetches for one client (protocol v2)' '
+	test_when_finished "rm -rf twice" &&
+	git init twice &&
+	(
+		cd twice &&
+		test_commit base &&
+		test_commit next &&
+		test-tool pkt-line pack >one <<-EOF &&
+		command=fetch
+		object-format=$(test_oid algo)
+		0001
+		want $(git rev-parse next)
+		have $(git rev-parse base)
+		done
+		0000
+		EOF
+		cat one one >request &&
+		GIT_PROTOCOL=version=2 git upload-pack . <request >actual &&
+		grep -a -c "packfile" actual >count &&
+		echo 2 >expect &&
+		test_cmp expect count
+	)
+'
+
 test_done

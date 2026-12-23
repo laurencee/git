@@ -235,6 +235,15 @@ int cmd_mv(int argc, const char **argv, const char *prefix, struct repository *r
 int cmd_name_rev(int argc, const char **argv, const char *prefix, struct repository *repo);
 int cmd_notes(int argc, const char **argv, const char *prefix, struct repository *repo);
 int cmd_pack_objects(int argc, const char **argv, const char *prefix, struct repository *repo);
+/*
+ * Like cmd_pack_objects() with "--revs --stdout", but reads the revisions from
+ * "revs" and writes the pack to "fd" and progress to "progress_fd", unless that
+ * is negative. Closes both. It can only run once in a process, which must not
+ * use object flags or replace refs around it.
+ */
+int pack_objects_in_process(int argc, const char **argv,
+			    struct repository *repo, const char *revs, int fd,
+			    int progress_fd);
 int cmd_pack_redundant(int argc, const char **argv, const char *prefix, struct repository *repo);
 int cmd_patch_id(int argc, const char **argv, const char *prefix, struct repository *repo);
 int cmd_prune(int argc, const char **argv, const char *prefix, struct repository *repo);

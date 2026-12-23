@@ -1086,9 +1086,17 @@ out:
 
 #define PACK_PIPE_SIZE (1024 * 1024)
 
+int (*odb_pack_objects)(int argc, const char **argv, struct repository *repo,
+			const char *revs, int fd, int progress_fd);
+
 struct odb_pack_generator_files {
 	struct odb_pack_generator base;
 	struct child_process cp;
+
+	/* Only used without a child process. */
+	struct repository *repo;
+	struct async async;
+	struct strbuf revs;
 };
 
 static int odb_pack_generator_files_finish(struct odb_pack_generator *_generator)
@@ -1118,16 +1126,105 @@ static int odb_pack_generator_files_finish(struct odb_pack_generator *_generator
 	return 0;
 }
 
-static int odb_source_files_generate_pack(struct odb_source *source UNUSED,
+static int pack_objects_async(int progress_fd, int out, void *data)
+{
+	struct odb_pack_generator_files *generator = data;
+
+	return odb_pack_objects(generator->cp.args.nr, generator->cp.args.v,
+				generator->repo, generator->revs.buf, out,
+				progress_fd);
+}
+
+static int odb_pack_generator_async_finish(struct odb_pack_generator *_generator)
+{
+	struct odb_pack_generator_files *generator =
+		(struct odb_pack_generator_files *)_generator;
+	int ret = finish_async(&generator->async);
+
+	/* It can only run once in a process. */
+	odb_pack_objects = NULL;
+
+	child_process_clear(&generator->cp);
+	strbuf_release(&generator->revs);
+	free(generator);
+	return ret ? -1 : 0;
+}
+
+/*
+ * Leave options that need another state of the repository than this process has
+ * to a child process, and also the ones for partial clones. The same goes for
+ * full clones, whose packs may be worth several threads.
+ */
+static bool can_generate_pack_async(const struct odb_generate_pack_options *opts)
+{
+	return odb_pack_objects && HAVE_THREADS &&
+	       opts->haves.nr &&
+	       !opts->pack_objects_hook && !opts->shallow &&
+	       !opts->uri_protocols && !opts->filter_spec &&
+	       !opts->missing_allow_promisor &&
+	       opts->pack_fd < 0 &&
+	       (opts->progress == ODB_GENERATE_PACK_PROGRESS_NONE ||
+		opts->progress_fd < 0);
+}
+
+static void add_revs(struct strbuf *revs,
+		     const struct odb_generate_pack_options *opts)
+{
+	for (size_t i = 0; i < opts->shallows.nr; i++)
+		strbuf_addf(revs, "--shallow %s\n",
+			    oid_to_hex(&opts->shallows.oid[i]));
+	for (size_t i = 0; i < opts->wants.nr; i++)
+		strbuf_addf(revs, "%s\n", oid_to_hex(&opts->wants.oid[i]));
+	strbuf_addstr(revs, "--not\n");
+	for (size_t i = 0; i < opts->haves.nr; i++)
+		strbuf_addf(revs, "%s\n", oid_to_hex(&opts->haves.oid[i]));
+	strbuf_addch(revs, '\n');
+}
+
+static int start_pack_async(struct odb_pack_generator_files *generator,
+			    bool progress)
+{
+	int fd[2], progress_fd[2] = { -1, -1 };
+
+	if (pipe_with_size(fd, PACK_PIPE_SIZE) < 0)
+		return error_errno(_("cannot create pipe"));
+	if (progress) {
+		if (pipe(progress_fd) < 0) {
+			error_errno(_("cannot create pipe"));
+			close(fd[0]);
+			close(fd[1]);
+			return -1;
+		}
+		/* A dying thread closes both of its descriptors. */
+		generator->async.in = progress_fd[1];
+	}
+	generator->async.proc = pack_objects_async;
+	generator->async.data = generator;
+	generator->async.out = fd[1];
+	if (start_async(&generator->async)) {
+		close(fd[0]);
+		if (progress)
+			close(progress_fd[0]);
+		return -1;
+	}
+
+	generator->base.out = fd[0];
+	generator->base.err = progress_fd[0];
+	generator->base.finish = odb_pack_generator_async_finish;
+	return 0;
+}
+
+static int odb_source_files_generate_pack(struct odb_source *source,
 					  struct odb_pack_generator **out,
 					  const struct odb_generate_pack_options *opts)
 {
 	struct odb_pack_generator_files *generator;
 	struct child_process *cp;
-	FILE *in;
 
 	CALLOC_ARRAY(generator, 1);
 	child_process_init(&generator->cp);
+	strbuf_init(&generator->revs, 0);
+	generator->repo = source->odb->repo;
 	cp = &generator->cp;
 
 	/*
@@ -1187,6 +1284,22 @@ static int odb_source_files_generate_pack(struct odb_source *source UNUSED,
 			strvec_pushf(&cp->args, "--uri-protocol=%s",
 				     opts->uri_protocols->items[i].string);
 
+	add_revs(&generator->revs, opts);
+
+	if (can_generate_pack_async(opts)) {
+		/* Its own threads could not report errors. */
+		strvec_push(&cp->args, "--threads=1");
+		if (start_pack_async(generator, opts->progress !=
+				     ODB_GENERATE_PACK_PROGRESS_NONE)) {
+			child_process_clear(cp);
+			strbuf_release(&generator->revs);
+			free(generator);
+			return -1;
+		}
+		*out = &generator->base;
+		return 0;
+	}
+
 	cp->in = -1;
 	cp->out = opts->pack_fd;
 	cp->err = opts->progress_fd;
@@ -1194,6 +1307,7 @@ static int odb_source_files_generate_pack(struct odb_source *source UNUSED,
 	cp->out_pipe_size = PACK_PIPE_SIZE;
 
 	if (start_command(cp)) {
+		strbuf_release(&generator->revs);
 		free(generator);
 		return error(_("could not spawn pack-objects"));
 	}
@@ -1203,28 +1317,20 @@ static int odb_source_files_generate_pack(struct odb_source *source UNUSED,
 	 * because pack-objects consumes all of its standard input before it
 	 * starts to generate the pack.
 	 */
-	in = xfdopen(cp->in, "w");
-	for (size_t i = 0; i < opts->shallows.nr; i++)
-		fprintf(in, "--shallow %s\n", oid_to_hex(&opts->shallows.oid[i]));
-	for (size_t i = 0; i < opts->wants.nr; i++)
-		fprintf(in, "%s\n", oid_to_hex(&opts->wants.oid[i]));
-	fprintf(in, "--not\n");
-	for (size_t i = 0; i < opts->haves.nr; i++)
-		fprintf(in, "%s\n", oid_to_hex(&opts->haves.oid[i]));
-	fprintf(in, "\n");
-	fflush(in);
-	if (ferror(in)) {
+	if (write_in_full(cp->in, generator->revs.buf, generator->revs.len) < 0) {
 		error(_("error writing to pack-objects"));
-		fclose(in);
+		close(cp->in);
 		if (opts->pack_fd < 0)
 			close(cp->out);
 		if (opts->progress_fd < 0)
 			close(cp->err);
 		finish_command(cp);
+		strbuf_release(&generator->revs);
 		free(generator);
 		return -1;
 	}
-	fclose(in);
+	close(cp->in);
+	strbuf_release(&generator->revs);
 
 	generator->base.out = opts->pack_fd < 0 ? cp->out : -1;
 	generator->base.err = opts->progress_fd < 0 ? cp->err : -1;

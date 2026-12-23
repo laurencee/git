@@ -800,6 +800,14 @@ int odb_generate_pack(struct object_database *odb,
 		      const struct odb_generate_pack_options *opts);
 
 /*
+ * If set, generates a pack in a thread of this process where possible, in place
+ * of "git pack-objects".
+ */
+extern int (*odb_pack_objects)(int argc, const char **argv,
+			       struct repository *repo, const char *revs,
+			       int fd, int progress_fd);
+
+/*
  * Wait for the packfile generation to complete and free the pack generator.
  * Returns 0 on success, a negative error code otherwise.
  */

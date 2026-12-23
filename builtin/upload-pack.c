@@ -46,6 +46,7 @@ int cmd_upload_pack(int argc,
 	packet_trace_identity("upload-pack");
 	disable_replace_refs();
 	save_commit_buffer = 0;
+	odb_pack_objects = pack_objects_in_process;
 
 	argc = parse_options(argc, argv, prefix, options, upload_pack_usage, 0);
 

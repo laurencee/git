@@ -178,7 +178,8 @@ static void upload_pack_data_clear(struct upload_pack_data *data)
 
 static void reset_timeout(unsigned int timeout)
 {
-	alarm(timeout);
+	if (timeout)
+		alarm(timeout);
 }
 
 static void send_client_data(int fd, const char *data, ssize_t sz,
@@ -337,6 +338,10 @@ static void create_pack_file(struct upload_pack_data *pack_data,
 	opts.pack_objects_hook = pack_data->pack_objects_hook;
 	opts.pack_fd = -1;
 	opts.progress_fd = -1;
+
+	/* The timeout and progress would use the same timer. */
+	if (pack_data->timeout)
+		odb_pack_objects = NULL;
 
 	if (odb_generate_pack(the_repository->objects, &generator, &opts))
 		die("git upload-pack: unable to generate pack");

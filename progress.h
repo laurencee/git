@@ -5,6 +5,14 @@
 struct progress;
 struct repository;
 
+/* Where to show progress instead of the standard error, if set. */
+extern FILE *progress_file;
+
+static inline FILE *progress_stream(void)
+{
+	return progress_file ? progress_file : stderr;
+}
+
 #ifdef GIT_TEST_PROGRESS_ONLY
 
 extern int progress_testing;

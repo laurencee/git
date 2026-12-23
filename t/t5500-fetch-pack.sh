@@ -1108,6 +1108,33 @@ test_expect_success 'fetch with --filter=blob:limit=0' '
 	fetch_filter_blob_limit_zero server server
 '
 
+test_expect_success PTHREADS 'upload-pack only runs pack-objects if it has to' '
+	rm -rf server client child-client &&
+	test_create_repo server &&
+	git -C server config uploadpack.allowFilter true &&
+	test_commit -C server one &&
+	git clone "file://$(pwd)/server" client &&
+	cp -R client child-client &&
+	test_commit -C server two &&
+	git -C server tag -a -m annotated annotated &&
+
+	GIT_TRACE="$(pwd)/trace" git -C client fetch --progress 2>err &&
+	test_grep "remote: Enumerating objects: .*, done" err &&
+	test_grep "remote: Total " err &&
+	test_grep "upload-pack" trace &&
+	test_grep ! "run_command:.*pack-objects" trace &&
+	git -C client fsck &&
+
+	rm trace &&
+	GIT_TRACE="$(pwd)/trace" \
+		git -C child-client fetch --filter=blob:limit=1k &&
+	test_grep "run_command:.*pack-objects" trace &&
+
+	git -C client for-each-ref >expect &&
+	git -C child-client for-each-ref >actual &&
+	test_cmp expect actual
+'
+
 . "$TEST_DIRECTORY"/lib-httpd.sh
 start_httpd
 
