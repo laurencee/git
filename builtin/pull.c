@@ -493,9 +493,30 @@ static int pull_into_void(const struct object_id *merge_head,
 	return 0;
 }
 
+/*
+ * Without submodules in the index, "git submodule update" does nothing, but
+ * takes longer than the rest of a small pull.
+ */
+static bool index_has_submodules(void)
+{
+	struct index_state istate = INDEX_STATE_INIT(the_repository);
+	bool found = false;
+
+	read_index_from(&istate, repo_get_index_file(the_repository),
+			repo_get_git_dir(the_repository));
+	for (unsigned int i = 0; !found && i < istate.cache_nr; i++)
+		found = S_ISGITLINK(istate.cache[i]->ce_mode);
+	release_index(&istate);
+
+	return found;
+}
+
 static int rebase_submodules(void)
 {
 	struct child_process cp = CHILD_PROCESS_INIT;
+
+	if (!index_has_submodules())
+		return 0;
 
 	cp.git_cmd = 1;
 	cp.no_stdin = 1;
@@ -509,6 +530,9 @@ static int rebase_submodules(void)
 static int update_submodules(void)
 {
 	struct child_process cp = CHILD_PROCESS_INIT;
+
+	if (!index_has_submodules())
+		return 0;
 
 	cp.git_cmd = 1;
 	cp.no_stdin = 1;

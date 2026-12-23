@@ -1029,6 +1029,28 @@ static void wt_longstatus_print_stash_summary(struct wt_status *s)
 				 stash_count);
 }
 
+/*
+ * The summary takes several processes, so only create it if there can be
+ * something to print: a submodule in the index, or one removed from it.
+ */
+static int may_have_submodule_summary(struct wt_status *s)
+{
+	struct index_state *istate = s->repo->index;
+
+	if (s->pathspec.nr)
+		return 1;
+	for (unsigned int i = 0; i < istate->cache_nr; i++)
+		if (S_ISGITLINK(istate->cache[i]->ce_mode))
+			return 1;
+	for (size_t i = 0; i < s->change.nr; i++) {
+		struct wt_status_change_data *d = s->change.items[i].util;
+
+		if (S_ISGITLINK(d->mode_head))
+			return 1;
+	}
+	return 0;
+}
+
 static void wt_longstatus_print_submodule_summary(struct wt_status *s, int uncommitted)
 {
 	struct child_process sm_summary = CHILD_PROCESS_INIT;
@@ -2049,7 +2071,8 @@ static void wt_longstatus_print(struct wt_status *s)
 	wt_longstatus_print_changed(s);
 	if (s->submodule_summary &&
 	    (!s->ignore_submodule_arg ||
-	     strcmp(s->ignore_submodule_arg, "all"))) {
+	     strcmp(s->ignore_submodule_arg, "all")) &&
+	    may_have_submodule_summary(s)) {
 		wt_longstatus_print_submodule_summary(s, 0);  /* staged */
 		wt_longstatus_print_submodule_summary(s, 1);  /* unstaged */
 	}

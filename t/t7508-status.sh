@@ -1897,4 +1897,14 @@ test_expect_success EXPENSIVE,SIZE_T_IS_64BIT 'status does not re-read unchanged
 	)
 '
 
+test_expect_success 'status.submoduleSummary starts no process without submodules' '
+	git init no-submodules &&
+	test_commit -C no-submodules one &&
+	echo changed >no-submodules/one.t &&
+	GIT_TRACE="$(pwd)/trace" git -C no-submodules \
+		-c status.submoduleSummary=true status &&
+	test_grep "status" trace &&
+	test_grep ! "submodule summary" trace
+'
+
 test_done

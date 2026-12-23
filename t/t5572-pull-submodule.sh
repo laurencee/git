@@ -276,4 +276,23 @@ test_expect_success 'fetch non-origin submodule remote named different from supe
 	test_path_is_file child/a-submodule/moreecho_o2.t
 '
 
+test_expect_success 'recursive pull without submodules does not update them' '
+	test_when_finished "rm -rf no-subs no-subs-dn trace" &&
+	test_create_repo no-subs &&
+	test_commit -C no-subs one &&
+	git clone no-subs no-subs-dn &&
+
+	test_commit -C no-subs two &&
+	GIT_TRACE2_EVENT="$PWD/trace" git -C no-subs-dn \
+		-c submodule.recurse=true pull --no-rebase &&
+	test_path_is_file no-subs-dn/two.t &&
+
+	test_commit -C no-subs three &&
+	test_commit -C no-subs-dn local &&
+	GIT_TRACE2_EVENT="$PWD/trace" git -C no-subs-dn \
+		-c submodule.recurse=true pull --rebase &&
+	test_path_is_file no-subs-dn/three.t &&
+	test_grep ! "\"submodule\",\"update\"" trace
+'
+
 test_done
