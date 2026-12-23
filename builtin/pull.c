@@ -26,6 +26,8 @@
 #include "rebase.h"
 #include "refs.h"
 #include "refspec.h"
+#include "revision.h"
+#include "setup.h"
 #include "submodule.h"
 #include "submodule-config.h"
 #include "wt-status.h"
@@ -548,50 +550,66 @@ static int update_submodules(void)
  */
 static int run_merge(void)
 {
-	struct child_process cmd = CHILD_PROCESS_INIT;
+	struct strvec args = STRVEC_INIT;
+	const char **argv;
+	int ret;
 
-	strvec_pushl(&cmd.args, "merge", NULL);
+	strvec_push(&args, "merge");
 
 	/* Shared options */
-	argv_push_verbosity(&cmd.args);
+	argv_push_verbosity(&args);
 	if (opt_progress)
-		strvec_push(&cmd.args, opt_progress);
+		strvec_push(&args, opt_progress);
 
 	/* Options passed to git-merge */
 	if (opt_diffstat)
-		strvec_push(&cmd.args, opt_diffstat);
+		strvec_push(&args, opt_diffstat);
 	if (opt_log)
-		strvec_push(&cmd.args, opt_log);
+		strvec_push(&args, opt_log);
 	if (opt_signoff)
-		strvec_push(&cmd.args, opt_signoff);
+		strvec_push(&args, opt_signoff);
 	if (opt_squash)
-		strvec_push(&cmd.args, opt_squash);
+		strvec_push(&args, opt_squash);
 	if (opt_commit)
-		strvec_push(&cmd.args, opt_commit);
+		strvec_push(&args, opt_commit);
 	if (opt_edit)
-		strvec_push(&cmd.args, opt_edit);
+		strvec_push(&args, opt_edit);
 	if (cleanup_arg)
-		strvec_pushf(&cmd.args, "--cleanup=%s", cleanup_arg);
+		strvec_pushf(&args, "--cleanup=%s", cleanup_arg);
 	if (opt_ff)
-		strvec_push(&cmd.args, opt_ff);
+		strvec_push(&args, opt_ff);
 	if (opt_verify)
-		strvec_push(&cmd.args, opt_verify);
+		strvec_push(&args, opt_verify);
 	if (opt_verify_signatures)
-		strvec_push(&cmd.args, opt_verify_signatures);
-	strvec_pushv(&cmd.args, opt_strategies.v);
-	strvec_pushv(&cmd.args, opt_strategy_opts.v);
+		strvec_push(&args, opt_verify_signatures);
+	strvec_pushv(&args, opt_strategies.v);
+	strvec_pushv(&args, opt_strategy_opts.v);
 	if (opt_gpg_sign)
-		strvec_push(&cmd.args, opt_gpg_sign);
+		strvec_push(&args, opt_gpg_sign);
 	if (opt_autostash == 0)
-		strvec_push(&cmd.args, "--no-autostash");
+		strvec_push(&args, "--no-autostash");
 	else if (opt_autostash == 1)
-		strvec_push(&cmd.args, "--autostash");
+		strvec_push(&args, "--autostash");
 	if (opt_allow_unrelated_histories > 0)
-		strvec_push(&cmd.args, "--allow-unrelated-histories");
+		strvec_push(&args, "--allow-unrelated-histories");
 
-	strvec_push(&cmd.args, "FETCH_HEAD");
-	cmd.git_cmd = 1;
-	return run_command(&cmd);
+	strvec_push(&args, "FETCH_HEAD");
+
+	/*
+	 * Give the merge the state that it would have as a new process at the
+	 * top level. The index may also have changed during the fetch.
+	 */
+	discard_index(the_repository->index);
+	clear_object_flags(the_repository, ALL_REV_FLAGS);
+	startup_info->original_cwd = NULL;
+	setenv(GIT_PREFIX_ENVIRONMENT, "", 1);
+
+	/* parse_options() moves the pointers around, so give it a copy. */
+	DUP_ARRAY(argv, args.v, args.nr + 1);
+	ret = cmd_merge(args.nr, argv, NULL, the_repository);
+	free(argv);
+	strvec_clear(&args);
+	return ret;
 }
 
 /**
@@ -1047,6 +1065,10 @@ int cmd_pull(int argc,
 	if (!getenv("GIT_REFLOG_ACTION"))
 		set_reflog_message(argc, argv);
 
+#ifndef WITH_BREAKING_CHANGES
+	/* The merge does not load the configuration again. */
+	warn_on_auto_comment_char = true;
+#endif /* !WITH_BREAKING_CHANGES */
 	repo_config(the_repository, git_pull_config, NULL);
 	if (the_repository->gitdir) {
 		prepare_repo_settings(the_repository);

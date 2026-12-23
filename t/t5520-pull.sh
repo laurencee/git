@@ -921,4 +921,49 @@ test_expect_success 'pull does not crash when a merge head does not resolve' '
 	)
 '
 
+test_expect_success 'pull sees changes made to the index during the fetch' '
+	test_when_finished "rm -rf up dn upload-pack" &&
+	git init up &&
+	test_commit -C up base &&
+	git clone up dn &&
+	test_commit -C up next &&
+	write_script upload-pack <<-EOF &&
+	echo staged >"$(pwd)/dn/staged" &&
+	git -C "$(pwd)/dn" add staged &&
+	exec git-upload-pack "\$@"
+	EOF
+	git -C dn pull --ff-only --upload-pack="\"$(pwd)/upload-pack\"" &&
+	test_path_is_file dn/next.t &&
+	echo staged >expect &&
+	git -C dn diff --cached --name-only >actual &&
+	test_cmp expect actual
+'
+
+test_expect_success !WITH_BREAKING_CHANGES 'pull warns about core.commentChar=auto once' '
+	test_when_finished "rm -rf up dn" &&
+	git init up &&
+	test_commit -C up base &&
+	git clone up dn &&
+	test_commit -C up next &&
+	test_config -C dn core.commentChar auto &&
+	git -C dn pull --no-rebase 2>err &&
+	test_grep "core.commentChar=auto. is deprecated" err >lines &&
+	test_line_count = 1 lines
+'
+
+test_expect_success 'pull from a directory that the merge removes' '
+	test_when_finished "rm -rf up dn" &&
+	git init up &&
+	test_commit -C up base &&
+	mkdir up/sub &&
+	test_commit -C up in-sub sub/file &&
+	git clone up dn &&
+	git -C up rm sub/file &&
+	echo file >up/sub &&
+	git -C up add sub &&
+	git -C up commit -m "replace sub" &&
+	env -C dn/sub git pull --ff-only &&
+	test_path_is_file dn/sub
+'
+
 test_done

@@ -276,6 +276,17 @@ test_expect_success 'fetch non-origin submodule remote named different from supe
 	test_path_is_file child/a-submodule/moreecho_o2.t
 '
 
+test_expect_success 'pull --rebase --squash lists the commits despite submodule check' '
+	test_when_finished "rm -rf squash-up squash-dn" &&
+	git init squash-up &&
+	git -C squash-up submodule add "$(pwd)/a-submodule" &&
+	git -C squash-up commit -m squash-base &&
+	git clone squash-up squash-dn &&
+	test_commit -C squash-up squash-new &&
+	git -C squash-dn -c submodule.recurse=true pull --rebase --squash &&
+	test_grep "squash-new" squash-dn/.git/SQUASH_MSG
+'
+
 test_expect_success 'recursive pull without submodules does not update them' '
 	test_when_finished "rm -rf no-subs no-subs-dn trace" &&
 	test_create_repo no-subs &&
