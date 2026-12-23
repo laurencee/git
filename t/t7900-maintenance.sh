@@ -120,6 +120,43 @@ test_expect_success 'maintenance.auto overrides gc.auto' '
 	)
 '
 
+test_expect_success 'maintenance.autoCheck only starts maintenance if needed' '
+	test_when_finished "rm -rf repo clone fetched trace" &&
+	git init repo &&
+	test_commit -C repo one &&
+	git clone repo clone &&
+	test_commit -C repo two &&
+	git -C clone config set maintenance.autoCheck true &&
+
+	GIT_TRACE2_EVENT="$(pwd)/trace" git -C clone pull --ff-only &&
+	GIT_TRACE2_EVENT="$(pwd)/trace" git -C clone commit --allow-empty -m 1 &&
+	test_grep ! "\"maintenance\"" trace &&
+
+	# A fetch has marked the tips of all refs by the time it checks.
+	git clone repo fetched &&
+	git -C fetched config set maintenance.autoCheck true &&
+	git -C fetched config set maintenance.commit-graph.auto 3 &&
+	test_commit -C repo three &&
+	GIT_TRACE2_EVENT="$(pwd)/trace" git -C fetched fetch --quiet &&
+	test_grep "\"maintenance\"" trace &&
+	rm trace &&
+
+	git -C clone config set maintenance.commit-graph.auto -1 &&
+	GIT_TRACE2_EVENT="$(pwd)/trace" git -C clone commit --quiet --allow-empty -m 2 &&
+	test_grep "\"maintenance\"" trace &&
+
+	git -C clone config set maintenance.commit-graph.auto 0 &&
+	rm trace &&
+	GIT_TRACE2_EVENT="$(pwd)/trace" git -C clone fetch --quiet --refetch &&
+	test_grep "\"maintenance\"" trace &&
+
+	git -C repo config set maintenance.autoCheck true &&
+	rm trace &&
+	GIT_TRACE2_EVENT="$(pwd)/trace" git -C clone push origin HEAD:refs/heads/new &&
+	test_grep "\"receive-pack\"" trace &&
+	test_grep ! "\"maintenance\"" trace
+'
+
 for cfg in maintenance.autoDetach gc.autoDetach
 do
 	test_expect_success "$cfg=true config option" '

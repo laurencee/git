@@ -3052,8 +3052,13 @@ int cmd_fetch(int argc,
 				opt_val = -1;
 			if (opt_val != 0)
 				git_config_push_parameter("maintenance.incremental-repack.auto=-1");
+
+			/* This process does not use these parameters. */
+			run_auto_maintenance(the_repository, verbosity < 0);
+		} else {
+			run_needed_auto_maintenance(the_repository,
+						    verbosity < 0);
 		}
-		run_auto_maintenance(the_repository, verbosity < 0);
 	}
 
  cleanup:

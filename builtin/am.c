@@ -1939,7 +1939,7 @@ next:
 	 */
 	if (!state->rebasing) {
 		am_destroy(state);
-		run_auto_maintenance(the_repository, state->quiet);
+		run_needed_auto_maintenance(the_repository, state->quiet);
 	}
 }
 

@@ -569,8 +569,8 @@ static int finish_rebase(struct rebase_options *opts)
 	 * We ignore errors in 'git maintenance run --auto', since the
 	 * user should see them.
 	 */
-	run_auto_maintenance(the_repository,
-			!(opts->flags & (REBASE_NO_QUIET|REBASE_VERBOSE)));
+	run_needed_auto_maintenance(the_repository,
+				    !(opts->flags & (REBASE_NO_QUIET|REBASE_VERBOSE)));
 
 	if (opts->type == REBASE_MERGE) {
 		struct replay_opts replay = REPLAY_OPTS_INIT;
@@ -770,7 +770,7 @@ static int run_specific_rebase(struct rebase_options *opts)
 		 * is gone once it is done, and stays while it is stopped.
 		 */
 		if (status == 0 && !is_directory(opts->state_dir))
-			run_auto_maintenance(the_repository, quiet);
+			run_needed_auto_maintenance(the_repository, quiet);
 	} else if (status == 0) {
 		if (!file_exists(state_dir_path("stopped-sha", opts)))
 			finish_rebase(opts);

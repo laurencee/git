@@ -3065,6 +3065,47 @@ static int maintenance_stop(int argc, const char **argv, const char *prefix,
 	return update_background_schedule(NULL, 0);
 }
 
+/* Whether "git maintenance run --auto" would run any of these tasks. */
+static bool auto_task_is_needed(const struct maintenance_run_opts *opts,
+				struct gc_config *cfg)
+{
+	for (size_t i = 0; i < opts->tasks_nr; i++) {
+		const struct maintenance_task *task = &tasks[opts->tasks[i]];
+
+		if (task->auto_condition && task->auto_condition(cfg))
+			return true;
+	}
+	return false;
+}
+
+bool auto_maintenance_is_needed(struct repository *repo)
+{
+	struct maintenance_run_opts opts = MAINTENANCE_RUN_OPTS_INIT;
+	struct string_list selected_tasks = STRING_LIST_INIT_DUP;
+	struct gc_config cfg = GC_CONFIG_INIT;
+	int check = 0;
+	bool is_needed = true;
+
+	repo_config_get_bool(repo, "maintenance.autocheck", &check);
+	if (check) {
+		gc_config(&cfg);
+		initialize_task_config(&opts, &selected_tasks);
+		/* The command may have used the flag that the tasks use. */
+		repo_clear_commit_marks(repo, SEEN);
+		is_needed = auto_task_is_needed(&opts, &cfg);
+		maintenance_run_opts_release(&opts);
+	}
+	gc_config_release(&cfg);
+
+	return is_needed;
+}
+
+int run_needed_auto_maintenance(struct repository *repo, int quiet)
+{
+	return auto_maintenance_is_needed(repo) ?
+		run_auto_maintenance(repo, quiet) : 0;
+}
+
 static const char *const builtin_maintenance_is_needed_usage[] = {
 	"git maintenance is-needed [--task=<task>] [--schedule]",
 	NULL
@@ -3096,13 +3137,7 @@ static int maintenance_is_needed(int argc, const char **argv, const char *prefix
 	initialize_task_config(&opts, &selected_tasks);
 
 	if (opts.auto_flag) {
-		for (size_t i = 0; i < opts.tasks_nr; i++) {
-			if (tasks[opts.tasks[i]].auto_condition &&
-			    tasks[opts.tasks[i]].auto_condition(&cfg)) {
-				is_needed = true;
-				break;
-			}
-		}
+		is_needed = auto_task_is_needed(&opts, &cfg);
 	} else {
 		/*
 		 * When not using --auto we always require maintenance right now.

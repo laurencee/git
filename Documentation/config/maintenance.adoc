@@ -3,6 +3,12 @@ maintenance.auto::
 	`git maintenance run --auto` after doing their normal work. Defaults
 	to true.
 
+maintenance.autoCheck::
+	If set to true, the commands that run `git maintenance run --auto`,
+	except for `git fetch --refetch`, first check whether any task needs
+	to run, and do not start it if there is none. This saves the time to
+	start a process. Defaults to false.
+
 maintenance.autoDetach::
 	Many Git commands trigger automatic maintenance after they have
 	written data into the repository. This boolean config option

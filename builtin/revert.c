@@ -279,7 +279,7 @@ static int run_sequencer(int argc, const char **argv, const char *prefix,
 	else
 		ret = sequencer_pick_revisions(the_repository, opts);
 	if (!ret)
-		run_auto_maintenance(the_repository, opts->quiet);
+		run_needed_auto_maintenance(the_repository, opts->quiet);
 	return ret;
 }
 

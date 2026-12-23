@@ -220,6 +220,15 @@ int cmd_ls_tree(int argc, const char **argv, const char *prefix, struct reposito
 int cmd_ls_remote(int argc, const char **argv, const char *prefix, struct repository *repo);
 int cmd_mailinfo(int argc, const char **argv, const char *prefix, struct repository *repo);
 int cmd_mailsplit(int argc, const char **argv, const char *prefix, struct repository *repo);
+/*
+ * Whether to run automatic maintenance. This is only false if
+ * maintenance.autoCheck is set and there is nothing to do.
+ */
+bool auto_maintenance_is_needed(struct repository *repo);
+
+/* Like run_auto_maintenance(), but only if it is needed. */
+int run_needed_auto_maintenance(struct repository *repo, int quiet);
+
 int cmd_maintenance(int argc, const char **argv, const char *prefix, struct repository *repo);
 int cmd_merge(int argc, const char **argv, const char *prefix, struct repository *repo);
 int cmd_merge_base(int argc, const char **argv, const char *prefix, struct repository *repo);
