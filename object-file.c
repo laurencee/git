@@ -494,6 +494,9 @@ struct odb_transaction_files {
 	struct tempfile **pack_lockfiles;
 	size_t pack_lockfiles_nr;
 	size_t pack_lockfiles_alloc;
+
+	/* Whether packs were only written out, without a hardware flush. */
+	unsigned batched_packs : 1;
 };
 
 void odb_transaction_files_fsync(struct odb_transaction *base,
@@ -1339,7 +1342,8 @@ static int odb_transaction_files_commit(struct odb_transaction *base)
 	flush_packfile_transaction(transaction);
 
 	if (transaction->objdir) {
-		if (batch_fsync_enabled(FSYNC_COMPONENT_LOOSE_OBJECT))
+		if (transaction->batched_packs ||
+		    batch_fsync_enabled(FSYNC_COMPONENT_LOOSE_OBJECT))
 			flush_batched_fsync(transaction->base.source->odb->repo);
 
 		if (write_pack_lockfiles(transaction))
@@ -1400,6 +1404,12 @@ static unsigned int get_unpack_limit(struct repository *repo,
 
 	return limit;
 }
+
+/*
+ * With more objects than this, the time to start index-pack does not matter,
+ * and its threads can help.
+ */
+#define IN_PROCESS_MAX_OBJECTS 200
 
 static int odb_transaction_files_write_pack(struct odb_transaction *base,
 					    int pack_fd, struct strbuf *err_msg,
@@ -1467,6 +1477,35 @@ static int odb_transaction_files_write_pack(struct odb_transaction *base,
 		if (opts->max_input_size)
 			strvec_pushf(&child.args, "--max-input-size=%"PRIuMAX,
 				     (uintmax_t)opts->max_input_size);
+
+		if (opts->index_pack &&
+		    ntohl(hdr.hdr_entries) <= IN_PROCESS_MAX_OBJECTS) {
+			struct odb_source_files *files =
+				odb_source_files_downcast(base->source);
+			char *path = base->source->path;
+
+			strvec_push(&child.args, "--threads=1");
+
+			if (transaction->objdir &&
+			    batch_fsync_enabled(FSYNC_COMPONENT_PACK |
+						FSYNC_COMPONENT_PACK_METADATA))
+				batch_pack_fsync = transaction->batched_packs = 1;
+
+			/* Like GIT_OBJECT_DIRECTORY for a child process. */
+			base->source->path = files->dirs->abspath;
+			ret = opts->index_pack(repo, &child.args, err_fd,
+					       &pack_name);
+			base->source->path = path;
+
+			batch_pack_fsync = 0;
+			child_process_clear(&child);
+			if (ret) {
+				strbuf_addstr(err_msg, "index-pack failed");
+				goto out;
+			}
+			goto indexed;
+		}
+
 		child.out = -1;
 		child.in = pack_fd;
 		child.err = err_fd;
@@ -1492,6 +1531,7 @@ static int odb_transaction_files_write_pack(struct odb_transaction *base,
 			goto out;
 		}
 
+indexed:
 		strvec_push(&transaction->pack_names, pack_name.buf);
 
 		odb_source_prepare(base->source, ODB_PREPARE_FLUSH_CACHES);

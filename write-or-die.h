@@ -55,8 +55,16 @@ enum fsync_component {
 
 /* IO helper functions */
 void fsync_or_die(int fd, const char *);
+int fsync_enabled(void);
 int fsync_component(enum fsync_component component, int fd);
 void fsync_component_or_die(enum fsync_component component, int fd, const char *msg);
+
+/*
+ * While this is set and core.fsyncMethod is "batch", fsync_component_or_die()
+ * only writes out packs and their metadata. Whoever sets it has to issue the
+ * hardware flush before the packs can be used by others.
+ */
+extern int batch_pack_fsync;
 
 /*
  * A bitmask indicating which components of the repo should be fsynced.

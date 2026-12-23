@@ -133,6 +133,9 @@ static int ref_deltas_alloc;
 static int nr_resolved_deltas;
 static int nr_threads;
 
+/* Where to put the name of the pack instead of printing it. */
+static struct strbuf *pack_name_out;
+
 static int from_stdin;
 static int strict;
 static int do_fsck_object;
@@ -152,7 +155,7 @@ static off_t max_input_size;
 static unsigned deepest_delta;
 static struct git_hash_ctx input_ctx;
 static uint32_t input_crc32;
-static int input_fd, output_fd;
+static int input_fd, output_fd = -1;
 static const char *curr_pack;
 
 /*
@@ -1618,8 +1621,12 @@ static void final(const char *final_pack_name, const char *curr_pack_name,
 	if (!from_stdin) {
 		close(input_fd);
 	} else {
-		fsync_component_or_die(FSYNC_COMPONENT_PACK, output_fd, curr_pack_name);
-		if (close(output_fd))
+		int fd = output_fd;
+
+		fsync_component_or_die(FSYNC_COMPONENT_PACK, fd,
+				       curr_pack_name);
+		output_fd = -1;
+		if (close(fd))
 			die_errno(_("error while closing pack file"));
 	}
 
@@ -1644,7 +1651,9 @@ static void final(const char *final_pack_name, const char *curr_pack_name,
 		packfile_store_load_pack(files->dirs->packed, final_index_name, 0);
 	}
 
-	if (!from_stdin) {
+	if (pack_name_out) {
+		strbuf_addstr(pack_name_out, hash_to_hex(hash));
+	} else if (!from_stdin) {
 		printf("%s\n", hash_to_hex(hash));
 	} else {
 		struct strbuf buf = STRBUF_INIT;
@@ -1883,6 +1892,18 @@ static void repack_local_links(void)
 	free(base_name);
 }
 
+/* Standard output belongs to the calling command, which does not use these. */
+static int ignore_missing_gitmodules(struct fsck_options *o, void *fsck_report,
+				     enum fsck_msg_type msg_type,
+				     enum fsck_msg_id msg_id,
+				     const char *message)
+{
+	if (msg_id == FSCK_MSG_GITMODULES_MISSING)
+		return 0;
+	return fsck_objects_error_function(o, fsck_report, msg_type, msg_id,
+					   message);
+}
+
 int cmd_index_pack(int argc,
 		   const char **argv,
 		   const char *prefix,
@@ -1916,6 +1937,8 @@ int cmd_index_pack(int argc,
 	disable_replace_refs();
 
 	fsck_options_init(&fsck_options, the_repository, FSCK_OPTIONS_MISSING_GITMODULES);
+	if (pack_name_out)
+		fsck_options.error_func = ignore_missing_gitmodules;
 	fsck_options.walk = mark_link;
 
 	reset_pack_idx_option(&opts);
@@ -2154,4 +2177,24 @@ int cmd_index_pack(int argc,
 		return 1;
 
 	return 0;
+}
+
+int index_pack_in_process(int argc, const char **argv, struct repository *repo,
+			  struct strbuf *pack_name)
+{
+	int ret;
+
+	pack_name_out = pack_name;
+	ret = cmd_index_pack(argc, argv, NULL, repo);
+	pack_name_out = NULL;
+
+	clear_object_flags(repo, FLAG_LINK | FLAG_CHECKED);
+	return ret;
+}
+
+void index_pack_abort(void)
+{
+	if (output_fd >= 0)
+		close(output_fd);
+	output_fd = -1;
 }

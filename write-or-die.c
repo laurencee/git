@@ -55,14 +55,21 @@ void fprintf_or_die(FILE *f, const char *fmt, ...)
 	}
 }
 
-static int maybe_fsync(int fd)
+int batch_pack_fsync;
+
+int fsync_enabled(void)
 {
 	if (use_fsync < 0)
 		use_fsync = git_env_bool("GIT_TEST_FSYNC", 1);
-	if (!use_fsync)
+	return use_fsync;
+}
+
+static int maybe_fsync(int fd, int writeout_only)
+{
+	if (!fsync_enabled())
 		return 0;
 
-	if (fsync_method == FSYNC_METHOD_WRITEOUT_ONLY &&
+	if ((writeout_only || fsync_method == FSYNC_METHOD_WRITEOUT_ONLY) &&
 	    git_fsync(fd, FSYNC_WRITEOUT_ONLY) >= 0)
 		return 0;
 
@@ -71,21 +78,25 @@ static int maybe_fsync(int fd)
 
 void fsync_or_die(int fd, const char *msg)
 {
-	if (maybe_fsync(fd) < 0)
+	if (maybe_fsync(fd, 0) < 0)
 		die_errno("fsync error on '%s'", msg);
 }
 
 int fsync_component(enum fsync_component component, int fd)
 {
 	if (fsync_components & component)
-		return maybe_fsync(fd);
+		return maybe_fsync(fd, 0);
 	return 0;
 }
 
 void fsync_component_or_die(enum fsync_component component, int fd, const char *msg)
 {
-	if (fsync_components & component)
-		fsync_or_die(fd, msg);
+	int writeout_only = batch_pack_fsync && batch_fsync_enabled(component) &&
+		(component == FSYNC_COMPONENT_PACK ||
+		 component == FSYNC_COMPONENT_PACK_METADATA);
+
+	if ((fsync_components & component) && maybe_fsync(fd, writeout_only) < 0)
+		die_errno("fsync error on '%s'", msg);
 }
 
 void write_or_die(int fd, const void *buf, size_t count)

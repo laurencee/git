@@ -730,7 +730,8 @@ core.fsyncMethod::
   updates in the disk writeback cache and then does a single full fsync of
   a dummy file to trigger the disk cache flush at the end of the operation.
 +
-Currently `batch` mode only applies to loose-object files. Other repository
+Currently `batch` mode only applies to loose-object files, and to small packs
+that linkgit:git-receive-pack[1] receives. Other repository
 data is made durable as if `fsync` was specified. This mode is expected to
 be as safe as `fsync` on macOS for repos stored on HFS+ or APFS filesystems
 and on Windows for repos stored on NTFS or ReFS filesystems.

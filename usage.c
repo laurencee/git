@@ -137,6 +137,11 @@ void set_die_routine(NORETURN_PTR report_fn routine)
 	die_routine = routine;
 }
 
+die_routine_fn get_die_routine(void)
+{
+	return die_routine;
+}
+
 report_fn get_die_message_routine(void)
 {
 	return die_message_routine;

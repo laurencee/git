@@ -24,6 +24,7 @@
 #include "pack.h"
 #include "parse-options.h"
 #include "pkt-line.h"
+#include "promisor-remote.h"
 #include "protocol.h"
 #include "receive-hook-pipe.h"
 #include "refs.h"
@@ -2449,7 +2450,106 @@ static void read_push_options(struct packet_reader *reader,
 	}
 }
 
+static void override_cmds_error(struct command *commands, const char *err)
+{
+	for (struct command *cmd = commands; cmd; cmd = cmd->next) {
+		FREE_AND_NULL(cmd->error_string_owned);
+		cmd->error_string = err;
+	}
+}
+
+static void send_report(struct command *commands,
+			const struct strbuf *unpack_status,
+			enum report_status_version version);
+
+/* What it takes to tell the client if index-pack dies in this process. */
+static struct {
+	struct command *commands;
+	enum report_status_version version;
+	struct async *muxer;
+	int saved_stderr;
+	die_routine_fn die_routine;
+} index_pack_state = { .saved_stderr = -1 };
+
+static void restore_stderr(void)
+{
+	if (index_pack_state.saved_stderr < 0)
+		return;
+	dup2(index_pack_state.saved_stderr, STDERR_FILENO);
+	close(index_pack_state.saved_stderr);
+	index_pack_state.saved_stderr = -1;
+}
+
+/*
+ * Refuse the push as if index-pack had died in a process of its own. No refs
+ * have been touched yet, and the quarantine is removed on exit.
+ */
+static NORETURN void die_in_index_pack(const char *err, va_list params)
+{
+	struct strbuf unpack_status = STRBUF_INIT;
+
+	/* The sideband thread can also die while index-pack runs. */
+	if (in_async())
+		index_pack_state.die_routine(err, params);
+
+	set_die_routine(index_pack_state.die_routine);
+	get_die_message_routine()(err, params);
+
+	index_pack_abort();
+	restore_stderr();
+	if (index_pack_state.muxer)
+		finish_async(index_pack_state.muxer);
+
+	strbuf_addstr(&unpack_status, "index-pack abnormal exit");
+	override_cmds_error(index_pack_state.commands, "unpacker error");
+	send_report(index_pack_state.commands, &unpack_status,
+		    index_pack_state.version);
+	if (use_sideband)
+		packet_flush(1);
+	exit(0);
+}
+
+static int run_index_pack(struct repository *repo, const struct strvec *args,
+			  int err_fd, struct strbuf *pack_name)
+{
+	int ret;
+
+	if (err_fd > 0) {
+		index_pack_state.saved_stderr = xdup(STDERR_FILENO);
+		dup2(err_fd, STDERR_FILENO);
+		close(err_fd);
+	}
+	index_pack_state.die_routine = get_die_routine();
+	set_die_routine(die_in_index_pack);
+
+	ret = index_pack_in_process(args->nr, args->v, repo, pack_name);
+
+	set_die_routine(index_pack_state.die_routine);
+	restore_stderr();
+	return ret;
+}
+
+static int found_replace_ref(const struct reference *ref UNUSED,
+			     void *cb_data UNUSED)
+{
+	return 1;
+}
+
+/*
+ * index-pack ignores replacements and never fetches missing objects, which it
+ * cannot turn on again for the rest of this process.
+ */
+static int can_run_index_pack(const char *shallow_file)
+{
+	return !shallow_file &&
+		!repo_has_promisor_remote(the_repository) &&
+		!refs_for_each_replace_ref(get_main_ref_store(the_repository),
+					   found_replace_ref, NULL);
+}
+
 static int unpack_with_sideband(struct odb_transaction *transaction,
+				struct command *commands,
+				enum report_status_version version,
 				const char *shallow_file,
 				struct strbuf *err_msg)
 {
@@ -2468,6 +2568,12 @@ static int unpack_with_sideband(struct odb_transaction *transaction,
 	struct async muxer;
 	int ret;
 
+	if (can_run_index_pack(shallow_file)) {
+		index_pack_state.commands = commands;
+		index_pack_state.version = version;
+		opts.index_pack = run_index_pack;
+	}
+
 	if (!use_sideband)
 		return odb_transaction_write_pack(transaction, 0, err_msg, &opts);
 
@@ -2478,6 +2584,7 @@ static int unpack_with_sideband(struct odb_transaction *transaction,
 	if (start_async(&muxer))
 		return 0;
 
+	index_pack_state.muxer = &muxer;
 	opts.err_fd = muxer.in;
 	ret = odb_transaction_write_pack(transaction, 0, err_msg, &opts);
 
@@ -2568,14 +2675,6 @@ static void update_shallow_info(struct command *commands,
 	free(ref_status);
 }
 
-static void override_cmds_error(struct command *commands, const char *err)
-{
-	for (struct command *cmd = commands; cmd; cmd = cmd->next) {
-		FREE_AND_NULL(cmd->error_string_owned);
-		cmd->error_string = err;
-	}
-}
-
 /*
  * Generate the response to be sent to the client invoking 'git-receive-pack(1)'.
  */
@@ -2640,6 +2739,24 @@ static void report(struct command *commands, const struct strbuf *unpack_status,
 	else
 		write_or_die(1, buf.buf, buf.len);
 	strbuf_release(&buf);
+}
+
+static void send_report(struct command *commands,
+			const struct strbuf *unpack_status,
+			enum report_status_version version)
+{
+	sigchain_push(SIGPIPE, SIG_IGN);
+
+	switch (version) {
+	case REPORT_STATUS_V2:
+	case REPORT_STATUS_V0:
+		report(commands, unpack_status, version);
+		break;
+	case REPORT_STATUS_UNKNOWN:
+		break;
+	}
+
+	sigchain_pop(SIGPIPE);
 }
 
 static int delete_only(struct command *commands)
@@ -2753,7 +2870,8 @@ int cmd_receive_pack(int argc,
 			if (odb_transaction_begin(the_repository->objects, &transaction, ODB_TRANSACTION_RECEIVE))
 				strbuf_addstr(&unpack_status, "unable to start object transaction");
 			else
-				unpack_with_sideband(transaction, alt_shallow_file, &unpack_status);
+				unpack_with_sideband(transaction, commands, version,
+						     alt_shallow_file, &unpack_status);
 
 			update_shallow_info(commands, &si, &ref, alt_shallow_file);
 		}
@@ -2761,18 +2879,7 @@ int cmd_receive_pack(int argc,
 		execute_commands(commands, !!unpack_status.len, &si, transaction,
 				 &push_options);
 		odb_transaction_finalize(transaction);
-		sigchain_push(SIGPIPE, SIG_IGN);
-
-		switch (version) {
-		case REPORT_STATUS_V2:
-		case REPORT_STATUS_V0:
-			report(commands, &unpack_status, version);
-			break;
-		case REPORT_STATUS_UNKNOWN:
-			break;
-		}
-
-		sigchain_pop(SIGPIPE);
+		send_report(commands, &unpack_status, version);
 		run_receive_hook(commands, "post-receive", 1, NULL,
 				 &push_options);
 		run_update_post_hook(commands);

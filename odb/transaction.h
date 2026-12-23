@@ -46,6 +46,14 @@ struct odb_transaction_write_pack_opts {
 	 * Suppresses progress reporting.
 	 */
 	int quiet;
+
+	/*
+	 * Optional function that runs git-index-pack(1) in this process, which
+	 * is used for small packs. It takes ownership of `err_fd` and appends
+	 * the name of the pack to `pack_name`.
+	 */
+	int (*index_pack)(struct repository *repo, const struct strvec *args,
+			  int err_fd, struct strbuf *pack_name);
 };
 
 /*

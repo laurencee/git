@@ -199,6 +199,16 @@ int cmd_hash_object(int argc, const char **argv, const char *prefix, struct repo
 int cmd_help(int argc, const char **argv, const char *prefix, struct repository *repo);
 int cmd_history(int argc, const char **argv, const char *prefix, struct repository *repo);
 int cmd_hook(int argc, const char **argv, const char *prefix, struct repository *repo);
+/*
+ * Run index-pack for a pack on standard input as part of another command, and
+ * append the name of the pack to "pack_name". This can only be done once.
+ */
+int index_pack_in_process(int argc, const char **argv, struct repository *repo,
+			  struct strbuf *pack_name);
+
+/* Close the unfinished pack, so that it can be removed if index-pack dies. */
+void index_pack_abort(void);
+
 int cmd_index_pack(int argc, const char **argv, const char *prefix, struct repository *repo);
 int cmd_init_db(int argc, const char **argv, const char *prefix, struct repository *repo);
 int cmd_interpret_trailers(int argc, const char **argv, const char *prefix, struct repository *repo);

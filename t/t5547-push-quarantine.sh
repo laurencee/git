@@ -34,6 +34,23 @@ test_expect_success 'rejected objects are removed' '
 	test_cmp expect actual
 '
 
+test_expect_success 'rejected packs are quarantined and removed' '
+	test_when_finished rm -rf pack.git &&
+	git init --bare pack.git &&
+	git -C pack.git config set receive.unpackLimit 1 &&
+	test_hook -C pack.git pre-receive <<-\EOF &&
+	ls "$GIT_QUARANTINE_PATH"/pack/pack-*.pack >quarantined
+	exit 1
+	EOF
+
+	test_must_fail env GIT_TRACE2_EVENT="$(pwd)/trace" \
+		git push pack.git HEAD &&
+	test_grep ! "\"index-pack\"" trace &&
+	test_line_count = 1 pack.git/quarantined &&
+	find pack.git/objects -type f >actual &&
+	test_must_be_empty actual
+'
+
 test_expect_success 'push to repo path with path separator (colon)' '
 	# The interesting failure case here is when the
 	# receiving end cannot access its original object directory,
@@ -161,6 +178,37 @@ test_expect_success 'rev-list --alternate-refs in a hook skips own refs' '
 	test_commit altref-push &&
 	git push altref.git HEAD:refs/heads/new &&
 	test_must_be_empty hook-alternate-refs
+'
+
+test_expect_success 'core.fsyncMethod=batch flushes a received pack once' '
+	test_when_finished "rm -rf fsync.git" &&
+	git init --bare fsync.git &&
+	git -C fsync.git config receive.unpackLimit 1 &&
+	test_commit fsync-push &&
+	write_script fsync-receive-pack <<-\EOF &&
+	GIT_TEST_FSYNC=true GIT_TRACE2_EVENT="$PWD/trace-$FSYNC_METHOD" \
+		git -c core.fsync=pack,pack-metadata,-loose-object \
+		-c core.fsyncMethod=$FSYNC_METHOD receive-pack "$@"
+	EOF
+
+	for method in fsync batch
+	do
+		FSYNC_METHOD=$method git push --no-thin \
+			--receive-pack="\"$PWD/fsync-receive-pack\"" \
+			fsync.git HEAD:refs/heads/$method &&
+		git -C fsync.git fsck &&
+		test_commit fsync-push-after-$method || return 1
+	done &&
+	! grep "\"name\":\"writeout-only\"" trace-fsync &&
+	grep "\"name\":\"hardware-flush\",\"count\":3" trace-fsync &&
+	if grep "is unsupported on this platform" trace-batch
+	then
+		flushes=4
+	else
+		flushes=1 &&
+		grep "\"name\":\"writeout-only\",\"count\":3" trace-batch
+	fi &&
+	grep "\"name\":\"hardware-flush\",\"count\":$flushes" trace-batch
 '
 
 test_done

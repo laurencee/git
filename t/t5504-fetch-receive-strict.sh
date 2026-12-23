@@ -376,4 +376,16 @@ test_expect_success PERL_TEST_HELPERS 'badFilemode is not a strict error' '
 	test_grep "$tree: badFilemode" err
 '
 
+test_expect_success 'push with an unchecked .gitmodules gitlink' '
+	test_when_finished "rm -rf dst" &&
+	git init --bare dst &&
+	git -C dst config receive.fsckObjects true &&
+	git -C dst config receive.unpackLimit 1 &&
+	tree=$(printf "160000 commit %s\t.gitmodules\n" $(test_oid deadbeef) |
+		git mktree --missing) &&
+	commit=$(git commit-tree -m gitlink $tree) &&
+	git push dst $commit:refs/heads/gitlink &&
+	git -C dst rev-parse --verify refs/heads/gitlink
+'
+
 test_done
