@@ -5,6 +5,7 @@
 #include "environment.h"
 #include "exec-cmd.h"
 #include "gettext.h"
+#include "lfs-store.h"
 #include "sigchain.h"
 #include "strvec.h"
 #include "symlinks.h"
@@ -750,7 +751,10 @@ static void trace_add_env(struct strbuf *dst, const char *const *deltaenv)
 			continue;
 
 		strbuf_addf(dst, " %s=", var);
-		sq_quote_buf_pretty(dst, val);
+		if (!strcmp(var, GIT_LFS_REPO_INFO_ENVIRONMENT))
+			strbuf_addstr(dst, "<redacted>");
+		else
+			sq_quote_buf_pretty(dst, val);
 	}
 	string_list_clear(&envs, 0);
 }

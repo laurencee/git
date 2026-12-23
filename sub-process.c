@@ -72,8 +72,14 @@ static void subprocess_exit_handler(struct child_process *process)
 	finish_command(process);
 }
 
-int subprocess_start(struct hashmap *hashmap, struct subprocess_entry *entry, const char *cmd,
-	subprocess_start_fn startfn)
+void subprocess_dismiss(struct subprocess_entry *entry)
+{
+	entry->process.clean_on_exit = 0;
+	subprocess_exit_handler(&entry->process);
+}
+
+int subprocess_launch(struct subprocess_entry *entry, const char *cmd,
+		      const char *env)
 {
 	int err;
 	struct child_process *process;
@@ -83,6 +89,8 @@ int subprocess_start(struct hashmap *hashmap, struct subprocess_entry *entry, co
 
 	child_process_init(process);
 	strvec_push(&process->args, cmd);
+	if (env)
+		strvec_push(&process->env, env);
 	process->use_shell = 1;
 	process->in = -1;
 	process->out = -1;
@@ -91,22 +99,35 @@ int subprocess_start(struct hashmap *hashmap, struct subprocess_entry *entry, co
 	process->trace2_child_class = "subprocess";
 
 	err = start_command(process);
-	if (err) {
+	if (err)
 		error("cannot fork to run subprocess '%s'", cmd);
-		return err;
-	}
+	return err;
+}
 
-	hashmap_entry_init(&entry->ent, strhash(cmd));
+int subprocess_connect(struct hashmap *hashmap, struct subprocess_entry *entry,
+		       subprocess_start_fn startfn)
+{
+	int err;
+
+	hashmap_entry_init(&entry->ent, strhash(entry->cmd));
 
 	err = startfn(entry);
 	if (err) {
-		error("initialization for subprocess '%s' failed", cmd);
+		error("initialization for subprocess '%s' failed", entry->cmd);
 		subprocess_stop(hashmap, entry);
 		return err;
 	}
 
 	hashmap_add(hashmap, &entry->ent);
 	return 0;
+}
+
+int subprocess_start(struct hashmap *hashmap, struct subprocess_entry *entry, const char *cmd,
+	subprocess_start_fn startfn)
+{
+	int err = subprocess_launch(entry, cmd, NULL);
+
+	return err ? err : subprocess_connect(hashmap, entry, startfn);
 }
 
 static int handshake_version(struct child_process *process,

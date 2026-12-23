@@ -800,6 +800,7 @@ static void handle_filter_error(const struct strbuf *filter_status,
 static int apply_multi_file_filter(const char *path, const char *src, size_t len,
 				   int fd, struct strbuf *dst, const char *cmd,
 				   const unsigned int wanted_capability,
+				   int expects_download,
 				   const struct checkout_metadata *meta,
 				   struct delayed_checkout *dco)
 {
@@ -822,10 +823,16 @@ static int apply_multi_file_filter(const char *path, const char *src, size_t len
 	fflush(NULL);
 
 	if (!entry) {
+		char *env = NULL;
+		int failed;
+
+		if (!strcmp(cmd, LFS_FILTER_PROCESS))
+			env = lfs_repo_info(the_repository, expects_download);
 		entry = xmalloc(sizeof(*entry));
 		entry->supported_capabilities = 0;
-
-		if (subprocess_start(&subprocess_map, &entry->subprocess, cmd, start_multi_file_filter_fn)) {
+		failed = subprocess_launch(&entry->subprocess, cmd, env);
+		free(env);
+		if (failed || subprocess_connect(&subprocess_map, &entry->subprocess, start_multi_file_filter_fn)) {
 			free(entry);
 			return 0;
 		}
@@ -1047,7 +1054,9 @@ static int apply_filter(const char *path, const char *src, size_t len,
 		return apply_single_file_filter(path, src, len, fd, dst, cmd);
 	else if (drv->process && *drv->process)
 		return apply_multi_file_filter(path, src, len, fd, dst,
-			drv->process, wanted_capability, meta, dco);
+			drv->process, wanted_capability,
+			can_use_lfs_store(drv) &&
+			(wanted_capability & CAP_SMUDGE), meta, dco);
 
 	return 0;
 }

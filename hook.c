@@ -7,6 +7,7 @@
 #include "gettext.h"
 #include "hook.h"
 #include "hook-list.h"
+#include "lfs-store.h"
 #include "parse.h"
 #include "path.h"
 #include "run-command.h"
@@ -662,6 +663,14 @@ static int pick_next_hook(struct child_process *cp,
 		cp->use_shell = true;
 		if (!h->u.configured.command)
 			BUG("non-disabled HOOK_CONFIGURED hook has no command");
+		if (!cp->dir &&
+		    starts_with(h->u.configured.command, "git-lfs pre-push")) {
+			char *env = lfs_repo_info(hook_cb->repository, 0);
+
+			if (env)
+				strvec_push(&cp->env, env);
+			free(env);
+		}
 		strvec_push(&cp->args, h->u.configured.command);
 	} else {
 		BUG("unknown hook kind");
@@ -832,6 +841,7 @@ int run_hooks_opt(struct repository *r, const char *hook_name,
 	struct string_list *hook_list = list_hooks(r, hook_name, options);
 	struct hook_cb_data cb_data = {
 		.rc = 0,
+		.repository = r,
 		.hook_name = hook_name,
 		.hook_command_list = hook_list,
 		.options = options,
@@ -927,6 +937,7 @@ struct early_hook *start_early_hook(struct repository *r, const char *hook_name,
 	child_process_init(&hook->process);
 	hook->options = *options;
 	*options = empty;
+	hook->cb_data.repository = r;
 	hook->cb_data.hook_name = hook_name;
 	hook->cb_data.options = &hook->options;
 	hook->cb_data.hook_command_list = list_hooks(r, hook_name,

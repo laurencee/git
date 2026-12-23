@@ -24,5 +24,24 @@ int lfs_store_clean(struct repository *r, const char *src, size_t len, int fd,
 int lfs_store_smudge(struct repository *r, const char *src, size_t len,
 		     struct strbuf *dst);
 
+/*
+ * The environment variable that tells "git-lfs" what it would otherwise start
+ * several Git commands to find out. It contains the configuration, and so may
+ * contain credentials.
+ */
+#define GIT_LFS_REPO_INFO_ENVIRONMENT "GIT_LFS_REPO_INFO"
+
+/*
+ * Return an assignment of that variable for a "git-lfs" process that starts
+ * in the current directory, or NULL if it has to find out itself.
+ *
+ * The value consists of fields that each end with a 0x01 byte: the version of
+ * this format; the output of "git rev-parse --is-bare-repository --git-dir
+ * --git-common-dir --show-toplevel"; three times "1" or "0" for whether the
+ * index has a ".lfsconfig" file, whether HEAD has one, and whether the process
+ * will probably have to download objects; and the output of "git config --list
+ * -z --show-scope", with 0x01 in place of NUL.
+ */
+char *lfs_repo_info(struct repository *r, int expects_download);
 
 #endif

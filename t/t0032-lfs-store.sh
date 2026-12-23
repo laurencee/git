@@ -150,6 +150,86 @@ test_expect_success '.lfsconfig in the working tree, the index and HEAD' '
 	expect_filter_needed git checkout -- small.bin
 '
 
+# lfs_repo_info <in-index> <in-HEAD> <expects-download> [<git-option>...]: print
+# what Git should tell Git LFS
+lfs_repo_info () {
+	printf "1\001%s\001%s%s%s\001" "$(git rev-parse --is-bare-repository \
+		--git-dir --git-common-dir --show-toplevel)" $1 $2 $3 &&
+	shift 3 &&
+	git "$@" config --list -z --show-scope | tr "\000" "\001"
+}
+
+test_expect_success 'tell the filter about the repository' '
+	test_when_finished "git reset --soft objects && git reset --hard" &&
+	test_config lfs.multi "one
+	two" &&
+	git config --add lfs.novalue "" &&
+	printf "[lfs]\n\tnovalue\n" >>.git/config &&
+	rm small.bin &&
+	lfs_repo_info 0 0 1 -c lfs.fetchExclude=x >expect &&
+	expect_filter_needed git -c lfs.fetchExclude=x checkout -- small.bin &&
+	test_cmp expect lfs-started &&
+
+	test_config lfs.fetchExclude x &&
+	git config -f .lfsconfig lfs.url https://example.com/ &&
+	git add .lfsconfig &&
+	lfs_repo_info 1 0 1 >expect &&
+	expect_filter_needed git checkout -- small.bin &&
+	test_cmp expect lfs-started &&
+
+	git commit -m lfsconfig &&
+	git rm --cached .lfsconfig &&
+	lfs_repo_info 0 1 1 >expect &&
+	expect_filter_needed git checkout -- small.bin &&
+	test_cmp expect lfs-started
+'
+
+test_expect_success 'tell the pre-push hook about the repository' '
+	test_when_finished "rm -rf remote.git" &&
+	git init --bare remote.git &&
+	lfs_repo_info 0 0 0 >expect &&
+	expect_filter_needed env GIT_TRACE="$PWD/trace" \
+		git push remote.git HEAD &&
+	test_cmp expect lfs-started &&
+	test_grep "GIT_LFS_REPO_INFO=<redacted>" trace &&
+	test_grep ! "lfs.repositoryformatversion" trace
+'
+
+test_expect_success 'tell the filter about a new clone' '
+	test_when_finished "rm -rf no-objects clone trace" &&
+	git clone --bare . no-objects &&
+	expect_filter_needed env GIT_TRACE="$PWD/trace" \
+		git -c filter.lfs.process="git-lfs filter-process" \
+		-c filter.lfs.required=true -c core.fsmonitor=true \
+		clone no-objects clone &&
+	tr "\001" "\n" <lfs-started >fields &&
+	echo 000 >expect &&
+	sed -n 6p fields >actual &&
+	test_cmp expect actual &&
+	test_grep ! "fsmonitor--daemon start" trace
+'
+
+test_expect_success 'do not tell other filters about the repository' '
+	rm small.bin &&
+	expect_filter_needed \
+		git -c filter.lfs.process="git-lfs filter-process --skip" \
+		checkout -- small.bin &&
+	test_must_be_empty lfs-started
+'
+
+test_expect_success 'configuration that the format has no room for' '
+	test_config lfs.fetchExclude x &&
+	test_config lfs.separator "$(printf "a\001b")" &&
+	expect_filter_needed git checkout -- small.bin &&
+	test_must_be_empty lfs-started &&
+	value=$(test-tool genzeros 12000 | tr "\000" x) &&
+	test_config lfs.separator $value &&
+	git config --add lfs.separator $value &&
+	git config --add lfs.separator $value &&
+	expect_filter_needed git checkout -- small.bin &&
+	test_must_be_empty lfs-started
+'
+
 test_expect_success 'a repository Git LFS has not set up' '
 	rm -f small.bin &&
 	expect_filter_needed git -c lfs.repositoryFormatVersion=1 \

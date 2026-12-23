@@ -19,6 +19,9 @@
 #define POINTER_START "version https://git-lfs.github.com/spec/v1\noid sha256:"
 #define POINTER_SIZE "\nsize "
 
+/* Windows allows 32,767 characters for an environment variable. */
+#define REPO_INFO_MAX_LEN 30000
+
 /* How much of a file Git LFS examines to tell whether it is a pointer. */
 #define POINTER_MAX_LEN 1024
 
@@ -430,4 +433,76 @@ done:
 	}
 	free(buf);
 	return ret;
+}
+
+struct config_list {
+	struct strbuf *buf;
+	int has_separator;
+};
+
+static int add_config(const char *var, const char *value,
+		      const struct config_context *ctx, void *data)
+{
+	struct config_list *list = data;
+	size_t start = list->buf->len;
+
+	strbuf_addstr(list->buf, var);
+	if (value)
+		strbuf_addf(list->buf, "\n%s", value);
+	if (strchr(list->buf->buf + start, '\1'))
+		list->has_separator = 1;
+	strbuf_insertf(list->buf, start, "%s\1",
+		       config_scope_name(ctx->kvi->scope));
+	strbuf_addch(list->buf, '\1');
+	return 0;
+}
+
+static int index_has_lfsconfig(struct repository *r)
+{
+	struct object_id oid;
+
+	/*
+	 * A new clone has no index yet. Reading it would only start the file
+	 * system monitor.
+	 */
+	if (!r->index->initialized && !file_exists(repo_get_index_file(r)))
+		return 0;
+	return !repo_get_oid(r, ":.lfsconfig", &oid);
+}
+
+char *lfs_repo_info(struct repository *r, int expects_download)
+{
+	struct strbuf info = STRBUF_INIT;
+	struct config_list list = { .buf = &info };
+	struct config_options opts = { .respect_includes = 1 };
+	const char *work_tree;
+	struct object_id oid;
+
+	/* With GIT_CONFIG, "git config" reads only that file. */
+	if (!r->gitdir || getenv(CONFIG_ENVIRONMENT))
+		return NULL;
+
+	opts.git_dir = repo_get_git_dir(r);
+	opts.commondir = repo_get_common_dir(r);
+	work_tree = repo_get_work_tree(r);
+
+	strbuf_addf(&info, GIT_LFS_REPO_INFO_ENVIRONMENT "=1\1%s\n%s\n%s",
+		    is_bare_repository(r) ? "true" : "false", opts.git_dir,
+		    opts.commondir);
+	if (work_tree)
+		strbuf_addf(&info, "\n%s", work_tree);
+	strbuf_addf(&info, "\1%d%d%d\1", index_has_lfsconfig(r),
+		    !repo_get_oid(r, "HEAD:.lfsconfig", &oid),
+		    !!expects_download);
+
+	if (config_with_options(add_config, &list, NULL, r, &opts) < 0 ||
+	    list.has_separator || info.len > REPO_INFO_MAX_LEN ||
+	    !is_utf8(info.buf))
+		strbuf_reset(&info);
+
+	if (!info.len) {
+		strbuf_release(&info);
+		return NULL;
+	}
+	return strbuf_detach(&info, NULL);
 }

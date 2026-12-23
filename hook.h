@@ -197,6 +197,7 @@ struct run_hooks_opt {
 struct hook_cb_data {
 	/* rc reflects the cumulative failure state */
 	int rc;
+	struct repository *repository;
 	const char *hook_name;
 
 	/**

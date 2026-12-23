@@ -56,6 +56,18 @@ typedef int(*subprocess_start_fn)(struct subprocess_entry *entry);
 int subprocess_start(struct hashmap *hashmap, struct subprocess_entry *entry, const char *cmd,
 		subprocess_start_fn startfn);
 
+/*
+ * The two halves of subprocess_start(), for a process that needs another
+ * environment variable, unless "env" is NULL, or starts before it is needed.
+ * The latter must do nothing but prepare itself until it gets input. If it is
+ * not needed after all, subprocess_dismiss() ends it.
+ */
+int subprocess_launch(struct subprocess_entry *entry, const char *cmd,
+		      const char *env);
+int subprocess_connect(struct hashmap *hashmap, struct subprocess_entry *entry,
+		       subprocess_start_fn startfn);
+void subprocess_dismiss(struct subprocess_entry *entry);
+
 /* Kill a subprocess and remove it from the subprocess hashmap. */
 void subprocess_stop(struct hashmap *hashmap, struct subprocess_entry *entry);
 
