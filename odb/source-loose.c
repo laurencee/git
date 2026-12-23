@@ -1,6 +1,7 @@
 #include "git-compat-util.h"
 #include "abspath.h"
 #include "chdir-notify.h"
+#include "dir.h"
 #include "gettext.h"
 #include "hex.h"
 #include "loose.h"
@@ -43,20 +44,51 @@ static uint32_t *subdir_seen_bitmap(struct odb_source_loose *loose,
 	return &loose->subdir_seen[word_index];
 }
 
+/*
+ * Mark all subdirectories that do not exist as seen. Trying to open each of
+ * them costs much more than listing their parent once, notably on Windows.
+ */
+static void mark_missing_subdirs_seen(struct odb_source_loose *loose)
+{
+	uint32_t found[ARRAY_SIZE(loose->subdir_seen)] = { 0 };
+	size_t word_bits = bitsizeof(found[0]);
+	struct dirent *de;
+	DIR *dir = opendir(loose->base.path);
+
+	if (!dir)
+		return;
+
+	errno = 0;
+	while ((de = readdir_skip_dot_and_dotdot(dir))) {
+		unsigned char nr;
+
+		if (strlen(de->d_name) == 2 && !hex_to_bytes(&nr, de->d_name, 1))
+			found[nr / word_bits] |= (uint32_t)1 << (nr % word_bits);
+		errno = 0;
+	}
+
+	if (!errno)
+		for (size_t i = 0; i < ARRAY_SIZE(found); i++)
+			loose->subdir_seen[i] |= ~found[i];
+	closedir(dir);
+}
+
 static struct oidtree *odb_source_loose_cache(struct odb_source_loose *loose,
 					      const struct object_id *oid)
 {
 	struct strbuf buf = STRBUF_INIT;
 	uint32_t *bitmap, mask;
 
+	if (!loose->cache) {
+		ALLOC_ARRAY(loose->cache, 1);
+		oidtree_init(loose->cache);
+		mark_missing_subdirs_seen(loose);
+	}
+
 	bitmap = subdir_seen_bitmap(loose, oid, &mask);
 	if (*bitmap & mask)
 		return loose->cache;
 
-	if (!loose->cache) {
-		ALLOC_ARRAY(loose->cache, 1);
-		oidtree_init(loose->cache);
-	}
 	strbuf_addstr(&buf, loose->base.path);
 	for_each_file_in_obj_subdir(oid->hash[0], &buf,
 				    loose->base.odb->repo->hash_algo,
