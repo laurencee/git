@@ -207,10 +207,12 @@ test_expect_success MINGW 'setup poll descriptor limit test' '
 test_expect_success MINGW 'run_command uses full poll limit without stdin' '
 	: >started &&
 	rm -f release &&
-	test-tool run-command run-command-parallel --tasks=40 40 \
-		./wait-for-release "$PWD/started" "$PWD/release" \
-		>out 2>err &
-	parallel_pid=$! &&
+	{
+		test-tool run-command run-command-parallel --tasks=40 40 \
+			./wait-for-release "$PWD/started" "$PWD/release" \
+			>out 2>err &
+		parallel_pid=$!
+	} &&
 	test_when_finished cleanup_parallel &&
 	wait_for_line_count 40 started &&
 	touch release &&
@@ -221,10 +223,12 @@ test_expect_success MINGW 'run_command uses full poll limit without stdin' '
 test_expect_success MINGW 'run_command limits children with stdin pipes' '
 	: >started &&
 	rm -f release &&
-	test-tool run-command run-command-stdin --tasks=40 40 \
-		./wait-for-release "$PWD/started" "$PWD/release" stdin \
-		>out 2>err &
-	parallel_pid=$! &&
+	{
+		test-tool run-command run-command-stdin --tasks=40 40 \
+			./wait-for-release "$PWD/started" "$PWD/release" stdin \
+			>out 2>err &
+		parallel_pid=$!
+	} &&
 	test_when_finished cleanup_parallel &&
 	wait_for_line_count 31 started &&
 	sleep 1 &&
