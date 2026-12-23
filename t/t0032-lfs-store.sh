@@ -243,5 +243,77 @@ test_expect_success 'a repository Git LFS has not set up' '
 	expect_filter_unneeded git checkout -- small.bin
 '
 
+# configure_lfs <repository>: do there what the setup does here
+configure_lfs () {
+	git -C "$1" config filter.lfs.process "git-lfs filter-process" &&
+	git -C "$1" config filter.lfs.required true &&
+	git -C "$1" config filter.lfs.useLfsStore true &&
+	git -C "$1" config lfs.repositoryFormatVersion 0 &&
+	git -C "$1" config hook.lfs-pre-push.command "git-lfs pre-push" &&
+	git -C "$1" config hook.lfs-pre-push.event pre-push
+}
+
+test_expect_success PTHREADS 'pull starts Git LFS when a pointer arrives' '
+	test_when_finished "rm -rf upstream downstream trace" &&
+	git init upstream &&
+	configure_lfs upstream &&
+	echo "*.bin filter=lfs -text" >upstream/.gitattributes &&
+	git -C upstream add .gitattributes &&
+	test_commit -C upstream first &&
+	git clone upstream downstream &&
+	configure_lfs downstream &&
+
+	test_commit -C upstream second &&
+	expect_filter_unneeded git -C downstream pull &&
+
+	test_commit -C upstream third first.t &&
+	echo object >upstream/object.bin &&
+	git -C upstream add object.bin &&
+	git -C upstream commit -m object &&
+	expect_filter_unneeded git -C downstream fetch &&
+	git -C downstream update-ref -d refs/remotes/origin/HEAD &&
+	git -C downstream update-ref -d \
+		refs/remotes/origin/$(git -C upstream branch --show-current) &&
+	git -C downstream gc --prune=now &&
+
+	# A pull that stops before the checkout only started it early.
+	echo changed >downstream/first.t &&
+	expect_filter_needed git -C downstream pull 2>err &&
+	test_grep "would be overwritten" err &&
+	tr "\001" "\n" <lfs-started >fields &&
+	echo 001 >expect &&
+	sed -n 6p fields >actual &&
+	test_cmp expect actual
+'
+
+test_expect_success PTHREADS 'pull starts Git LFS again for a new .lfsconfig' '
+	test_when_finished "rm -rf upstream downstream trace" &&
+	git init upstream &&
+	configure_lfs upstream &&
+	echo "*.bin filter=lfs -text" >upstream/.gitattributes &&
+	git -C upstream add .gitattributes &&
+	test_commit -C upstream first &&
+	git clone upstream downstream &&
+	configure_lfs downstream &&
+
+	echo object >upstream/object.bin &&
+	git -C upstream add object.bin &&
+	git -C upstream commit -m object &&
+	expect_filter_needed env GIT_TRACE="$PWD/trace" \
+		git -C downstream pull &&
+	test_grep "run_command:.*filter-process" trace >starts &&
+	test_line_count = 1 starts &&
+
+	git -C downstream reset --hard &&
+	echo other >upstream/object.bin &&
+	git config -f upstream/.lfsconfig lfs.url https://example.com/ &&
+	git -C upstream add object.bin .lfsconfig &&
+	git -C upstream commit -m lfsconfig &&
+	rm trace &&
+	expect_filter_needed env GIT_TRACE="$PWD/trace" \
+		git -C downstream pull &&
+	test_grep "run_command:.*filter-process" trace >starts &&
+	test_line_count = 2 starts
+'
 
 test_done

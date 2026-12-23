@@ -3,6 +3,7 @@
 
 #include "builtin.h"
 #include "config.h"
+#include "convert.h"
 #include "environment.h"
 #include "gettext.h"
 #include "git-zlib.h"
@@ -272,6 +273,9 @@ static void added_object(unsigned nr, enum object_type type,
 static void write_object(unsigned nr, enum object_type type,
 			 void *buf, size_t size)
 {
+	if (type == OBJ_BLOB)
+		convert_object_arrived(buf, size);
+
 	if (!strict) {
 		if (odb_write_object(the_repository->objects, buf, size, type,
 				     &obj_list[nr].oid) < 0)

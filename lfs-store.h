@@ -25,6 +25,12 @@ int lfs_store_smudge(struct repository *r, const char *src, size_t len,
 		     struct strbuf *dst);
 
 /*
+ * Return whether "src" is a pointer to an object that is not in the store, so
+ * that Git LFS would have to download it.
+ */
+int lfs_store_lacks(struct repository *r, const char *src, size_t len);
+
+/*
  * The environment variable that tells "git-lfs" what it would otherwise start
  * several Git commands to find out. It contains the configuration, and so may
  * contain credentials.

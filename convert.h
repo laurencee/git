@@ -172,6 +172,14 @@ void clone_checkout_metadata(struct checkout_metadata *dst,
  */
 void reset_parsed_attributes(void);
 
+/*
+ * Set while objects arrive that this process will probably check out later.
+ * Then convert_object_arrived() must be called for each blob, and may already
+ * start a filter that the checkout will need.
+ */
+extern int convert_expects_checkout;
+void convert_object_arrived(const void *buf, size_t len);
+
 /*****************************************************************
  *
  * Streaming conversion support

@@ -278,6 +278,17 @@ static int find_object(struct repository *r, const char *src, size_t len,
 	return 1;
 }
 
+int lfs_store_lacks(struct repository *r, const char *src, size_t len)
+{
+	struct strbuf path = STRBUF_INIT;
+	size_t size;
+	int ret = find_object(r, src, len, &path, &size) &&
+		  !file_exists(path.buf);
+
+	strbuf_release(&path);
+	return ret;
+}
+
 int lfs_store_smudge(struct repository *r, const char *src, size_t len,
 		     struct strbuf *dst)
 {

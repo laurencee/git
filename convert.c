@@ -15,6 +15,7 @@
 #include "quote.h"
 #include "read-cache-ll.h"
 #include "sigchain.h"
+#include "statinfo.h"
 #include "pkt-line.h"
 #include "sub-process.h"
 #include "trace.h"
@@ -773,6 +774,67 @@ static int start_multi_file_filter_fn(struct subprocess_entry *subprocess)
 				    &entry->supported_capabilities);
 }
 
+/* Git LFS, while it runs without having got any input. */
+static struct {
+	struct cmd2process *entry;
+	char *env;
+	struct stat_validity lfsconfig;
+} early_filter;
+
+/* Take over a filter that start_lfs_filter_early() has started. */
+static struct cmd2process *take_early_filter(const char *cmd, const char *env)
+{
+	struct cmd2process *entry = early_filter.entry;
+	int valid;
+
+	if (!entry || strcmp(cmd, LFS_FILTER_PROCESS))
+		return NULL;
+
+	valid = env && !strcmp(env, early_filter.env) &&
+		stat_validity_check(&early_filter.lfsconfig, ".lfsconfig");
+
+	early_filter.entry = NULL;
+	FREE_AND_NULL(early_filter.env);
+	stat_validity_clear(&early_filter.lfsconfig);
+
+	if (!valid) {
+		subprocess_dismiss(&entry->subprocess);
+		FREE_AND_NULL(entry);
+	}
+	return entry;
+}
+
+static void start_lfs_filter_early(void)
+{
+	struct cmd2process *entry;
+	char *env = lfs_repo_info(the_repository, 1);
+	int fd;
+
+	if (!env)
+		return;
+
+	fd = open(".lfsconfig", O_RDONLY);
+	if (fd >= 0) {
+		stat_validity_update(&early_filter.lfsconfig, fd);
+		close(fd);
+	}
+
+	CALLOC_ARRAY(entry, 1);
+	if (subprocess_launch(&entry->subprocess, LFS_FILTER_PROCESS, env)) {
+		stat_validity_clear(&early_filter.lfsconfig);
+		free(entry);
+		free(env);
+		return;
+	}
+
+	/* Other processes must not keep the filter waiting for its input. */
+	fcntl(entry->subprocess.process.in, F_SETFD, FD_CLOEXEC);
+	fcntl(entry->subprocess.process.out, F_SETFD, FD_CLOEXEC);
+
+	early_filter.entry = entry;
+	early_filter.env = env;
+}
+
 static void handle_filter_error(const struct strbuf *filter_status,
 				struct cmd2process *entry,
 				const unsigned int wanted_capability)
@@ -828,9 +890,13 @@ static int apply_multi_file_filter(const char *path, const char *src, size_t len
 
 		if (!strcmp(cmd, LFS_FILTER_PROCESS))
 			env = lfs_repo_info(the_repository, expects_download);
-		entry = xmalloc(sizeof(*entry));
-		entry->supported_capabilities = 0;
-		failed = subprocess_launch(&entry->subprocess, cmd, env);
+		entry = take_early_filter(cmd, env);
+		failed = 0;
+		if (!entry) {
+			entry = xmalloc(sizeof(*entry));
+			entry->supported_capabilities = 0;
+			failed = subprocess_launch(&entry->subprocess, cmd, env);
+		}
 		free(env);
 		if (failed || subprocess_connect(&subprocess_map, &entry->subprocess, start_multi_file_filter_fn)) {
 			free(entry);
@@ -1363,19 +1429,41 @@ static int git_path_check_ident(struct attr_check_item *check)
 
 static struct attr_check *check;
 
+static void init_attr_check(void)
+{
+	if (check)
+		return;
+
+	check = attr_check_initl("crlf", "ident", "filter",
+				 "eol", "text", "working-tree-encoding",
+				 NULL);
+	user_convert_tail = &user_convert;
+	repo_config(the_repository, read_convert_config, NULL);
+}
+
+int convert_expects_checkout;
+
+void convert_object_arrived(const void *buf, size_t len)
+{
+	const struct convert_driver *drv;
+
+	if (!convert_expects_checkout ||
+	    !lfs_store_lacks(the_repository, buf, len))
+		return;
+
+	convert_expects_checkout = 0;
+	init_attr_check();
+	for (drv = user_convert; drv; drv = drv->next)
+		if (!strcmp(drv->name, "lfs") && can_use_lfs_store(drv))
+			start_lfs_filter_early();
+}
+
 void convert_attrs(struct index_state *istate,
 		   struct conv_attrs *ca, const char *path)
 {
 	struct attr_check_item *ccheck = NULL;
 
-	if (!check) {
-		check = attr_check_initl("crlf", "ident", "filter",
-					 "eol", "text", "working-tree-encoding",
-					 NULL);
-		user_convert_tail = &user_convert;
-		repo_config(the_repository, read_convert_config, NULL);
-	}
-
+	init_attr_check();
 	git_check_attr(istate, path, check);
 	ccheck = check->items;
 	ca->crlf_action = git_path_check_crlf(ccheck + 4);

@@ -11,6 +11,7 @@
 #include "builtin.h"
 #include "advice.h"
 #include "config.h"
+#include "convert.h"
 #include "environment.h"
 #include "gettext.h"
 #include "hex.h"
@@ -480,7 +481,9 @@ static int run_fetch(const char *repo, const char **refspecs)
 
 		/* parse_options() moves the pointers around. */
 		DUP_ARRAY(argv, cmd.args.v, cmd.args.nr + 1);
+		convert_expects_checkout = 1;
 		ret = cmd_fetch(cmd.args.nr, argv, NULL, the_repository);
+		convert_expects_checkout = 0;
 		free(argv);
 		child_process_clear(&cmd);
 		clear_object_flags(the_repository, (1u << FLAG_BITS) - 1);
