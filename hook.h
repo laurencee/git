@@ -30,6 +30,7 @@ struct hook {
 		struct {
 			const char *friendly_name;
 			const char *command;
+			const char *attribute;
 			enum config_scope scope;
 			bool disabled;
 		} configured;

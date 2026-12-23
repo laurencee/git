@@ -895,6 +895,75 @@ int git_attr_system_is_enabled(void)
 
 static GIT_PATH_FUNC(git_path_info_attributes, INFOATTRIBUTES_FILE)
 
+static bool file_mentions(const char *path, const char *name)
+{
+	struct strbuf buf = STRBUF_INIT;
+	bool found = path && strbuf_read_file(&buf, path, 0) > 0 &&
+		strstr(buf.buf, name);
+
+	strbuf_release(&buf);
+	return found;
+}
+
+static bool index_entry_mentions(struct repository *r,
+				 const struct cache_entry *ce,
+				 const char *name)
+{
+	struct strbuf path = STRBUF_INIT;
+	bool found = false;
+
+	repo_worktree_path_replace(r, &path, "%s", ce->name);
+	if (file_exists(path.buf)) {
+		found = file_mentions(path.buf, name);
+	} else {
+		enum object_type type;
+		size_t size;
+		char *buf = odb_read_object(r->objects, &ce->oid, &type, &size);
+
+		found = buf && strstr(buf, name);
+		free(buf);
+	}
+	strbuf_release(&path);
+	return found;
+}
+
+bool git_attr_files_mention(struct repository *r, const char *name)
+{
+	struct index_state own_index = INDEX_STATE_INIT(r);
+	struct index_state *istate = r->index;
+	struct strbuf root = STRBUF_INIT;
+	bool found;
+
+	if (!repo_get_work_tree(r) || git_attr_tree)
+		return true;
+
+	repo_worktree_path_replace(r, &root, "%s", GITATTRIBUTES_FILE);
+	found = (git_attr_system_is_enabled() &&
+		 file_mentions(git_attr_system_file(), name)) ||
+		file_mentions(git_attr_global_file(), name) ||
+		file_mentions(git_path_info_attributes(), name) ||
+		file_mentions(root.buf, name);
+	strbuf_release(&root);
+	if (found)
+		return true;
+
+	if (!istate || !istate->initialized) {
+		istate = &own_index;
+		read_index_from(istate, repo_get_index_file(r),
+				repo_get_git_dir(r));
+	}
+	for (unsigned int i = 0; !found && i < istate->cache_nr; i++) {
+		const struct cache_entry *ce = istate->cache[i];
+		const char *base = strrchr(ce->name, '/');
+
+		if (!strcmp(base ? base + 1 : ce->name, GITATTRIBUTES_FILE) &&
+		    S_ISREG(ce->ce_mode))
+			found = index_entry_mentions(r, ce, name);
+	}
+	release_index(&own_index);
+	return found;
+}
+
 static void push_stack(struct attr_stack **attr_stack_p,
 		       struct attr_stack *elem, char *origin, size_t originlen)
 {

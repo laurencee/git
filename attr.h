@@ -120,6 +120,7 @@
 #define ATTR_MAX_FILE_SIZE (100 * 1024 * 1024)
 
 struct index_state;
+struct repository;
 
 /**
  * An attribute is an opaque object that is identified by its name. Pass the
@@ -237,6 +238,13 @@ const char *git_attr_global_file(void);
 
 /* Return whether the system gitattributes file is enabled and should be used. */
 int git_attr_system_is_enabled(void);
+
+/*
+ * Return whether the text of any gitattributes file that applies to the
+ * working tree contains `name`, or whether that is not known. Of the files in
+ * the working tree, only those in the index and the one at its root are read.
+ */
+bool git_attr_files_mention(struct repository *r, const char *name);
 
 extern char *git_attr_tree;
 

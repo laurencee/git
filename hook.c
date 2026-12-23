@@ -1,6 +1,7 @@
 #include "git-compat-util.h"
 #include "abspath.h"
 #include "advice.h"
+#include "attr.h"
 #include "config.h"
 #include "environment.h"
 #include "gettext.h"
@@ -75,6 +76,7 @@ void hook_free(void *p, const char *str UNUSED)
 	} else if (h->kind == HOOK_CONFIGURED) {
 		free((void *)h->u.configured.friendly_name);
 		free((void *)h->u.configured.command);
+		free((void *)h->u.configured.attribute);
 	}
 
 	if (h->data_free && h->feed_pipe_cb_data)
@@ -128,6 +130,7 @@ static void list_hooks_add_default(struct repository *r, const char *hookname,
  */
 struct hook_config_cache_entry {
 	char *command;
+	char *attribute;
 	enum config_scope scope;
 	bool disabled;
 	bool parallel;
@@ -136,6 +139,7 @@ struct hook_config_cache_entry {
 /*
  * Callback struct to collect all hook.* keys in a single config pass.
  * commands: friendly-name to command map.
+ * attributes: friendly-name to ifAttribute map.
  * event_hooks: event-name to list of friendly-names map.
  * disabled_hooks: set of all names with hook.<name>.enabled = false; after
  *                 parsing, names that are not friendly-names become event-level
@@ -146,6 +150,7 @@ struct hook_config_cache_entry {
  */
 struct hook_all_config_cb {
 	struct strmap commands;
+	struct strmap attributes;
 	struct strmap event_hooks;
 	struct string_list disabled_hooks;
 	struct strmap parallel_hooks;
@@ -243,6 +248,10 @@ static int hook_config_lookup_all(const char *key, const char *value,
 		char *old = strmap_put(&data->commands, hook_name,
 				       xstrdup(value));
 		free(old);
+	} else if (!strcmp(subkey, "ifattribute")) {
+		char *old = strmap_put(&data->attributes, hook_name,
+				       xstrdup(value));
+		free(old);
 	} else if (!strcmp(subkey, "enabled")) {
 		switch (git_parse_maybe_bool(value)) {
 		case 0: /* disabled */
@@ -309,6 +318,7 @@ void hook_cache_clear(struct strmap *cache)
 		for (size_t i = 0; i < hooks->nr; i++) {
 			struct hook_config_cache_entry *entry = hooks->items[i].util;
 			free(entry->command);
+			free(entry->attribute);
 			free(entry);
 		}
 		string_list_clear(hooks, 0);
@@ -363,6 +373,7 @@ static void build_hook_config_map(struct repository *r, struct strmap *cache)
 	struct strmap_entry *e;
 
 	strmap_init(&cb_data.commands);
+	strmap_init(&cb_data.attributes);
 	strmap_init(&cb_data.event_hooks);
 	string_list_init_dup(&cb_data.disabled_hooks);
 	strmap_init(&cb_data.parallel_hooks);
@@ -423,6 +434,8 @@ static void build_hook_config_map(struct repository *r, struct strmap *cache)
 			/* util stores a cache entry; owned by the cache. */
 			CALLOC_ARRAY(entry, 1);
 			entry->command = xstrdup_or_null(command);
+			entry->attribute = xstrdup_or_null(
+				strmap_get(&cb_data.attributes, hname));
 			entry->scope = scope;
 			entry->disabled = is_disabled;
 			entry->parallel = is_par;
@@ -438,6 +451,7 @@ static void build_hook_config_map(struct repository *r, struct strmap *cache)
 	}
 
 	strmap_clear(&cb_data.commands, 1);
+	strmap_clear(&cb_data.attributes, 1);
 	strmap_clear(&cb_data.parallel_hooks, 0); /* values are uintptr_t, not heap ptrs */
 	string_list_clear(&cb_data.disabled_hooks, 0);
 	strmap_for_each_entry(&cb_data.event_hooks, &iter, e) {
@@ -516,6 +530,7 @@ static void list_hooks_add_configured(struct repository *r,
 		hook->u.configured.friendly_name = xstrdup(friendly_name);
 		hook->u.configured.command =
 			entry->command ? xstrdup(entry->command) : NULL;
+		hook->u.configured.attribute = xstrdup_or_null(entry->attribute);
 		hook->u.configured.scope = entry->scope;
 		hook->u.configured.disabled = entry->disabled;
 		hook->event_disabled = event_is_disabled;
@@ -573,6 +588,31 @@ int hook_exists(struct repository *r, const char *name)
 	string_list_clear_func(hooks, hook_free);
 	free(hooks);
 	return exists;
+}
+
+/*
+ * Disable the hooks with an `ifAttribute` setting whose attribute no
+ * gitattributes file mentions, which saves starting a program that would find
+ * nothing to do.
+ */
+static void disable_hooks_without_attribute(struct repository *r,
+					    const struct run_hooks_opt *options,
+					    struct string_list *hook_list)
+{
+	/* With "dir", the hook is for another working tree. */
+	if (!r || !r->gitdir || options->dir)
+		return;
+
+	for (size_t i = 0; i < hook_list->nr; i++) {
+		struct hook *h = hook_list->items[i].util;
+
+		if (h->event_disabled || h->kind != HOOK_CONFIGURED ||
+		    h->u.configured.disabled || !h->u.configured.attribute ||
+		    !*h->u.configured.attribute)
+			continue;
+		h->u.configured.disabled =
+			!git_attr_files_mention(r, h->u.configured.attribute);
+	}
 }
 
 static int pick_next_hook(struct child_process *cp,
@@ -829,6 +869,7 @@ int run_hooks_opt(struct repository *r, const char *hook_name,
 	if (options->invoked_hook)
 		*options->invoked_hook = 0;
 
+	disable_hooks_without_attribute(r, options, hook_list);
 	if (!cb_data.hook_command_list->nr) {
 		if (options->error_if_missing)
 			ret = error("cannot find a hook named %s", hook_name);

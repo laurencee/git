@@ -1181,6 +1181,59 @@ test_expect_success 'hook.<friendly-name>.enabled=false still disables that hook
 	test_grep "hook-2" err
 '
 
+test_expect_success 'hook.<friendly-name>.ifAttribute skips a hook without its attribute' '
+	test_when_finished "rm -rf attr attr-worktree" &&
+	git init attr &&
+	(
+		cd attr &&
+		git config hook.lock.event post-commit &&
+		git config hook.lock.command "echo ran" &&
+		git config hook.lock.ifAttribute lockable &&
+		mkdir sub &&
+		echo "*.bin binary" >sub/.gitattributes &&
+		git add sub &&
+		git commit -m unrelated 2>err &&
+		test_grep ! ran err &&
+
+		echo "*.bin lockable" >sub/.gitattributes &&
+		git commit --allow-empty -m worktree 2>err &&
+		test_grep ran err &&
+
+		git add sub &&
+		rm sub/.gitattributes &&
+		git commit -m index-only 2>err &&
+		test_grep ran err &&
+
+		git rm --cached sub/.gitattributes &&
+		git commit -m removed 2>err &&
+		test_grep ! ran err &&
+
+		echo "*.bin lockable" >.gitattributes &&
+		git commit --allow-empty -m untracked-root 2>err &&
+		test_grep ran err &&
+		rm .gitattributes &&
+
+		echo "*.bin lockable" >.git/info/attributes &&
+		git commit --allow-empty -m info 2>err &&
+		test_grep ran err &&
+		rm .git/info/attributes &&
+
+		git config hook.lock.ifAttribute "" &&
+		git commit --allow-empty -m unset 2>err &&
+		test_grep ran err &&
+
+		git config hook.lock.event post-checkout &&
+		git config hook.lock.ifAttribute lockable &&
+		git checkout -b lockable &&
+		echo "*.bin lockable" >.gitattributes &&
+		git add .gitattributes &&
+		git commit -m lockable &&
+		git checkout - &&
+		git worktree add ../attr-worktree lockable 2>err &&
+		test_grep ran err
+	)
+'
+
 test_expect_success 'git hook list shows event-disabled hooks as event-disabled' '
 	test_config hook.hook-1.event test-hook &&
 	test_config hook.hook-1.command "echo ran" &&
