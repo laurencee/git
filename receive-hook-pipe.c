@@ -194,13 +194,21 @@ static int send_object(struct repository *r, const char *name,
 	return ret;
 }
 
-/* Like "git symbolic-ref HEAD <target>", also if HEAD does not change. */
+/* Like "git symbolic-ref HEAD <target>", but leaves an unchanged HEAD alone. */
 static int set_head(struct repository *r, const char *target)
 {
+	struct ref_store *refs = get_main_ref_store(r);
+	const char *current;
+
 	if (!starts_with(target, "refs/heads/") ||
 	    check_refname_format(target, 0))
 		return error(_("cannot point HEAD to '%s'"), target);
-	return refs_update_symref(get_main_ref_store(r), "HEAD", target, NULL);
+
+	current = refs_resolve_ref_unsafe(refs, "HEAD", RESOLVE_REF_NO_RECURSE,
+					  NULL, NULL);
+	if (current && !strcmp(current, target))
+		return 0;
+	return refs_update_symref(refs, "HEAD", target, NULL);
 }
 
 struct pipe_command {

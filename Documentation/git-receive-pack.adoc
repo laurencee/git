@@ -361,10 +361,9 @@ error of `git receive-pack`:
 	Do what linkgit:git-update-server-info[1] does without `--force`.
 
 `set-head <refname>`::
-	Do what `git symbolic-ref HEAD <refname>` does. This runs the
-	`reference-transaction` hook and adds to an existing reflog of `HEAD`
-	even if `HEAD` points to that ref already. The ref must be a branch
-	with its full name, which starts with `refs/heads/`.
+	Do what `git symbolic-ref HEAD <refname>` does, but only if `HEAD`
+	does not point to that ref already. The ref must be a branch with its
+	full name, which starts with `refs/heads/`.
 
 The server must read the answer to each of these packets completely before it
 sends anything else. It ends its own answer with one of these packets,

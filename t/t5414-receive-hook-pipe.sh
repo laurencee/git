@@ -370,7 +370,7 @@ test_expect_success 'server info has what another push added meanwhile' '
 	test_cmp expect packs
 '
 
-test_expect_success 'post-receive sets HEAD like git symbolic-ref' '
+test_expect_success 'post-receive sets HEAD once like git symbolic-ref' '
 	pipe_hooks "$ALL" &&
 	git -C dest.git config core.logAllRefUpdates always &&
 	git -C dest.git symbolic-ref HEAD refs/heads/old &&
@@ -392,7 +392,6 @@ test_expect_success 'post-receive sets HEAD like git symbolic-ref' '
 	sed "s/^/$1 /" >>transactions
 	EOF
 	git push dest HEAD:refs/heads/new &&
-	git -C dest.git symbolic-ref HEAD refs/heads/new &&
 	git -C dest.git symbolic-ref HEAD refs/heads/new &&
 	grep HEAD dest.git/transactions >expect &&
 	git -C dest.git reflog HEAD >reflog.expect &&
