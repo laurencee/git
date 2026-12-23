@@ -6,6 +6,7 @@
 #include "sigchain.h"
 #include "alias.h"
 #include "repository.h"
+#include "setup.h"
 #include "environment.h"
 
 int pager_use_color = 1;
@@ -301,6 +302,14 @@ static int pager_command_config(const char *var, const char *value,
 	return 0;
 }
 
+static int is_auto(struct repository *r, const char *key)
+{
+	const char *value;
+
+	return !repo_config_get_value(r, key, &value) && value &&
+		!strcmp(value, "auto");
+}
+
 /* returns 0 for "no pager", 1 for "use pager", and -1 for "not specified" */
 int check_pager_config(struct repository *r, const char *cmd)
 {
@@ -310,7 +319,15 @@ int check_pager_config(struct repository *r, const char *cmd)
 	data.want = -1;
 	data.value = NULL;
 
-	read_early_config(r, pager_command_config, &data);
+	if (startup_info->have_repository) {
+		repo_config(r, pager_command_config, &data);
+		/* Some commands warn about these while loading them. */
+		if (is_auto(r, "core.commentchar") ||
+		    is_auto(r, "core.commentstring"))
+			repo_config_clear(r);
+	} else {
+		read_early_config(r, pager_command_config, &data);
+	}
 
 	if (data.value) {
 		struct repo_config_values *cfg = repo_config_values(r);

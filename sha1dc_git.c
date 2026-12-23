@@ -116,7 +116,14 @@ static void sha1dc_choose(void)
 {
 	const struct sha1dc_backend *backend = &backends[0];
 
-	read_early_config(the_repository, sha1dc_config, &backend);
+	/*
+	 * This can run in any thread, so do not make it load the repository's
+	 * configuration, but use it if it has been loaded.
+	 */
+	if (the_repository->config && the_repository->config->hash_initialized)
+		repo_config(the_repository, sha1dc_config, &backend);
+	else
+		read_early_config(the_repository, sha1dc_config, &backend);
 #ifdef DC_SHA1_RS
 	if (backend->init == sha1dc_rs_init &&
 	    !sha1dc_rs_ctx_fits(sizeof(SHA1_CTX), SHA1DC_CTX_ALIGNMENT))
