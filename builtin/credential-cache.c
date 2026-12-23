@@ -104,6 +104,13 @@ static void do_cache(const char *socket, const char *action, int timeout,
 		if (strbuf_read(&buf, 0, 0) < 0)
 			die_errno("unable to relay credential");
 	}
+	/*
+	 * End the request with an empty line, so that the daemon does not need
+	 * the end of input to answer. Windows can fail to report that when we
+	 * shut down our side of the socket while the daemon starts to read.
+	 */
+	strbuf_complete_line(&buf);
+	strbuf_addch(&buf, '\n');
 
 	if (send_request(socket, &buf) < 0) {
 		if (connection_fatally_broken(errno))
