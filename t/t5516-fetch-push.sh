@@ -444,6 +444,16 @@ test_expect_success 'push with colon-less refspec, no ambiguity' '
 	check_push_result testrepo $the_first_commit heads/t/main
 '
 
+test_expect_success CASE_INSENSITIVE_FS 'push does not match a branch whose name differs in case' '
+	mk_test testrepo heads/main &&
+	test_when_finished "git branch -D CamelCase" &&
+	git branch CamelCase main &&
+	test_must_fail git push testrepo camelcase:camelcase &&
+	test_must_fail git push testrepo camelcase &&
+	git -C testrepo for-each-ref --format="%(refname)" >refs &&
+	test_grep ! -i camelcase refs
+'
+
 test_expect_success 'push with weak ambiguity (1)' '
 	mk_test testrepo heads/main remotes/origin/main &&
 	git push testrepo main:main &&

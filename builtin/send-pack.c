@@ -302,14 +302,14 @@ int cmd_send_pack(int argc,
 		BUG("unknown protocol version");
 	}
 
-	local_refs = get_local_heads();
-
 	flags = MATCH_REFS_NONE;
 
 	if (send_all)
 		flags |= MATCH_REFS_ALL;
 	if (args.send_mirror)
 		flags |= MATCH_REFS_MIRROR;
+
+	local_refs = get_local_refs_to_push(&rs, flags);
 
 	/* match them up */
 	if (match_push_refs(local_refs, &remote_refs, &rs, flags)) {

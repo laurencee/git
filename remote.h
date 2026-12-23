@@ -413,6 +413,12 @@ int format_tracking_info(struct branch *branch, struct strbuf *sb,
 struct ref *get_local_heads(void);
 
 /*
+ * Like get_local_heads(), but may leave out refs that match_push_refs() does
+ * not need for these refspecs and flags.
+ */
+struct ref *get_local_refs_to_push(const struct refspec *rs, int match_flags);
+
+/*
  * Find refs from a list which are likely to be pointed to by the given HEAD
  * ref. If REMOTE_GUESS_HEAD_ALL is set, return a list of all candidate refs;
  * otherwise, return the most likely ref. If no match is found (or 'head' is

@@ -105,7 +105,6 @@ static void refspec_append_mapped(struct refspec *refspec, const char *ref,
 
 static void set_refspecs(const char **refs, int nr, struct remote *remote)
 {
-	struct ref *local_refs = NULL;
 	int i;
 
 	for (i = 0; i < nr; i++) {
@@ -123,21 +122,22 @@ static void set_refspecs(const char **refs, int nr, struct remote *remote)
 				die(_("--delete only accepts plain target ref names"));
 			refspec_appendf(&rs, ":%s", ref);
 		} else if (!strchr(ref, ':')) {
-			struct ref *matched = NULL;
+			struct refspec item = REFSPEC_INIT_PUSH(the_hash_algo);
+			struct ref *local_refs, *matched = NULL;
 
-			/* lazily grab local_refs */
-			if (!local_refs)
-				local_refs = get_local_heads();
+			refspec_append(&item, ref);
+			local_refs = get_local_refs_to_push(&item, MATCH_REFS_NONE);
+			refspec_clear(&item);
 
 			/* Does "ref" uniquely name our ref? */
 			if (count_refspec_match(ref, local_refs, &matched) != 1)
 				refspec_append(&rs, ref);
 			else
 				refspec_append_mapped(&rs, ref, remote, matched);
+			free_refs(local_refs);
 		} else
 			refspec_append(&rs, ref);
 	}
-	free_refs(local_refs);
 }
 
 static NORETURN void die_push_simple(struct branch *branch,

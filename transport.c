@@ -1576,7 +1576,16 @@ int transport_push(struct repository *r,
 	if (!transport->vtable->push_refs)
 		goto done;
 
-	local_refs = get_local_heads();
+	if (flags & TRANSPORT_PUSH_ALL)
+		match_flags |= MATCH_REFS_ALL;
+	if (flags & TRANSPORT_PUSH_MIRROR)
+		match_flags |= MATCH_REFS_MIRROR;
+	if (flags & TRANSPORT_PUSH_PRUNE)
+		match_flags |= MATCH_REFS_PRUNE;
+	if (flags & TRANSPORT_PUSH_FOLLOW_TAGS)
+		match_flags |= MATCH_REFS_FOLLOW_TAGS;
+
+	local_refs = get_local_refs_to_push(rs, match_flags);
 
 	if (check_push_refs(local_refs, rs) < 0)
 		goto done;
@@ -1589,15 +1598,6 @@ int transport_push(struct repository *r,
 	trace2_region_leave("transport_push", "get_refs_list", r);
 
 	transport_ls_refs_options_release(&transport_options);
-
-	if (flags & TRANSPORT_PUSH_ALL)
-		match_flags |= MATCH_REFS_ALL;
-	if (flags & TRANSPORT_PUSH_MIRROR)
-		match_flags |= MATCH_REFS_MIRROR;
-	if (flags & TRANSPORT_PUSH_PRUNE)
-		match_flags |= MATCH_REFS_PRUNE;
-	if (flags & TRANSPORT_PUSH_FOLLOW_TAGS)
-		match_flags |= MATCH_REFS_FOLLOW_TAGS;
 
 	if (match_push_refs(local_refs, &remote_refs, rs, match_flags))
 		goto done;

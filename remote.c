@@ -2675,6 +2675,59 @@ struct ref *get_local_heads(void)
 	return local_refs;
 }
 
+struct named_local_ref_data {
+	const char *name;
+	struct ref **local_tail;
+};
+
+static int named_local_ref(const struct reference *ref, void *cb_data)
+{
+	struct named_local_ref_data *data = cb_data;
+
+	/* Refs are sorted, so the first one with this prefix decides. */
+	if (!strcmp(ref->name, data->name))
+		one_local_ref(ref, &data->local_tail);
+	return 1;
+}
+
+struct ref *get_local_refs_to_push(const struct refspec *rs, int match_flags)
+{
+	struct ref *local_refs = NULL;
+	struct named_local_ref_data data = { .local_tail = &local_refs };
+	struct strvec names = STRVEC_INIT;
+	struct strset seen = STRSET_INIT;
+
+	if (!rs->nr || match_flags)
+		return get_local_heads();
+	for (int i = 0; i < rs->nr; i++)
+		if (!refspec_item_is_explicit(&rs->items[i]))
+			return get_local_heads();
+
+	for (int i = 0; i < rs->nr; i++)
+		if (*rs->items[i].src)
+			expand_ref_prefix(&names, rs->items[i].src);
+
+	for (size_t i = 0; i < names.nr; i++) {
+		struct refs_for_each_ref_options opts = { .prefix = names.v[i] };
+
+		if (!starts_with(names.v[i], "refs/") ||
+		    !strset_add(&seen, names.v[i]))
+			continue;
+
+		/*
+		 * Do not look up the name itself: a file system that ignores
+		 * case would find a ref with another spelling.
+		 */
+		data.name = names.v[i];
+		refs_for_each_ref_ext(get_main_ref_store(the_repository),
+				      named_local_ref, &data, &opts);
+	}
+
+	strset_clear(&seen);
+	strvec_clear(&names);
+	return local_refs;
+}
+
 struct ref *guess_remote_head(const struct ref *head,
 			      const struct ref *refs,
 			      unsigned flags)
