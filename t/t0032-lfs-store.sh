@@ -3,6 +3,7 @@
 test_description='handling of local Git LFS objects without Git LFS'
 
 . ./test-lib.sh
+. "$TEST_DIRECTORY/lib-parallel-checkout.sh"
 
 # pointer <file>: print the pointer for the content of the file
 pointer () {
@@ -89,6 +90,43 @@ test_expect_success 'checkout reads objects from the store' '
 		expect_filter_unneeded git checkout -- $f.bin &&
 		test_cmp_bin $f.orig $f.bin || return 1
 	done
+'
+
+test_expect_success 'parallel checkout copies objects from the store' '
+	set_checkout_config 2 0 &&
+	rm small.bin large.bin &&
+	expect_filter_unneeded test_checkout_workers 2 \
+		git checkout -- small.bin large.bin &&
+	test_cmp_bin small.orig small.bin &&
+	test_cmp_bin large.orig large.bin &&
+	expect_filter_unneeded git diff-index --exit-code HEAD --
+'
+
+test_expect_success 'parallel checkout needs Git LFS for objects not in the store' '
+	set_checkout_config 2 0 &&
+	object=$(object small.bin) &&
+	test_when_finished "mv saved $object && git checkout -- small.bin" &&
+	rm small.bin &&
+	mv "$object" saved &&
+	expect_filter_needed git checkout -- small.bin
+'
+
+test_expect_success MINGW 'parallel checkout needs Git LFS for objects it cannot read' '
+	set_checkout_config 2 0 &&
+	object=$(cygpath -w "$(object small.bin)") &&
+	test_when_finished "git checkout -- small.bin" &&
+	test_when_finished "icacls \"\$object\" //reset" &&
+	icacls "$object" //deny "*S-1-1-0:(RD)" &&
+	echo changed >small.bin &&
+	expect_filter_needed git checkout-index -f -n small.bin
+'
+
+test_expect_success 'the size of objects counts for parallel checkout' '
+	set_checkout_config 2 4 &&
+	rm small.bin same.bin &&
+	test_checkout_workers 0 git checkout -- small.bin same.bin &&
+	rm small.bin large.bin &&
+	test_checkout_workers 2 git checkout -- small.bin large.bin
 '
 
 test_expect_success 'status and diff of a modified file' '

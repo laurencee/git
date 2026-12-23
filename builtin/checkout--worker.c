@@ -25,7 +25,8 @@ static void packet_to_pc_item(const char *buffer, int len,
 	fixed_portion = (struct pc_item_fixed_portion *)buffer;
 
 	if (len - sizeof(struct pc_item_fixed_portion) !=
-		fixed_portion->name_len + fixed_portion->working_tree_encoding_len)
+		fixed_portion->name_len + fixed_portion->working_tree_encoding_len +
+		fixed_portion->lfs_object_len)
 		BUG("checkout worker received corrupted item");
 
 	variant = buffer + sizeof(struct pc_item_fixed_portion);
@@ -55,6 +56,10 @@ static void packet_to_pc_item(const char *buffer, int len,
 	pc_item->ca.crlf_action = fixed_portion->crlf_action;
 	pc_item->ca.ident = fixed_portion->ident;
 	pc_item->ca.working_tree_encoding = encoding;
+	if (fixed_portion->lfs_object_len)
+		pc_item->lfs_object = xmemdupz(variant + fixed_portion->name_len,
+					       fixed_portion->lfs_object_len);
+	pc_item->lfs_object_size = fixed_portion->lfs_object_size;
 }
 
 static void report_result(struct parallel_checkout_item *pc_item)
@@ -79,6 +84,7 @@ static void report_result(struct parallel_checkout_item *pc_item)
 static void release_pc_item_data(struct parallel_checkout_item *pc_item)
 {
 	free((char *)pc_item->ca.working_tree_encoding);
+	free(pc_item->lfs_object);
 	discard_cache_entry(pc_item->ce);
 }
 

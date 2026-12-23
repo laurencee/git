@@ -35,6 +35,13 @@ int lfs_store_pointer_size(struct repository *r, const char *src, size_t len,
 			   size_t *size);
 
 /*
+ * Return the path and size of the object in the store that the pointer in
+ * "src" refers to, or NULL if Git LFS itself is needed.
+ */
+char *lfs_store_object(struct repository *r, const char *src, size_t len,
+		       size_t *size);
+
+/*
  * Return whether "src" is a pointer to an object that is not in the store, so
  * that Git LFS would have to download it.
  */

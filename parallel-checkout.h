@@ -55,7 +55,8 @@ enum pc_item_status {
 	 * already present in its path or leading directories. Since
 	 * checkout_entry_ca() removes such files from the working tree before
 	 * enqueueing the entry for parallel checkout, it means that there was
-	 * a path collision among the entries being written.
+	 * a path collision among the entries being written. Also used if the
+	 * Git LFS object to copy is gone, as both are written sequentially.
 	 */
 	PC_ITEM_COLLIDED,
 	PC_ITEM_FAILED,
@@ -71,6 +72,10 @@ struct parallel_checkout_item {
 	size_t id; /* position in parallel_checkout.items[] of main process */
 	int *checkout_counter;
 
+	/* A Git LFS object to copy instead of converting the blob, or NULL. */
+	char *lfs_object;
+	size_t lfs_object_size;
+
 	/* Output fields, sent from workers. */
 	enum pc_item_status status;
 	struct stat st;
@@ -78,9 +83,9 @@ struct parallel_checkout_item {
 
 /*
  * The fixed-size portion of `struct parallel_checkout_item` that is sent to the
- * workers. Following this will be 2 strings: ca.working_tree_encoding and
- * ce.name; These are NOT null terminated, since we have the size in the fixed
- * portion.
+ * workers. Following this will be 3 strings: ca.working_tree_encoding,
+ * ce.name and lfs_object; These are NOT null terminated, since we have the size
+ * in the fixed portion.
  *
  * Note that not all fields of conv_attrs and cache_entry are passed, only the
  * ones that will be required by the workers to smudge and write the entry.
@@ -93,6 +98,8 @@ struct pc_item_fixed_portion {
 	int ident;
 	size_t working_tree_encoding_len;
 	size_t name_len;
+	size_t lfs_object_len;
+	size_t lfs_object_size;
 };
 
 /*

@@ -27,6 +27,7 @@ struct parallel_checkout {
 	enum pc_status status;
 	struct parallel_checkout_item *items; /* The parallel checkout queue. */
 	size_t nr, alloc;
+	uintmax_t cost;
 	struct progress *progress;
 	unsigned int *progress_cnt;
 };
@@ -40,6 +41,14 @@ enum pc_status parallel_checkout_status(void)
 
 static const int DEFAULT_THRESHOLD_FOR_PARALLELISM = 100;
 static const int DEFAULT_NUM_WORKERS = 1;
+
+/* What it costs to write a file, in bytes that can be copied meanwhile. */
+static const size_t COST_PER_ITEM = 1024 * 1024;
+
+static uintmax_t item_cost(const struct parallel_checkout_item *pc_item)
+{
+	return COST_PER_ITEM + pc_item->lfs_object_size;
+}
 
 void get_parallel_checkout_configs(int *num_workers, int *threshold)
 {
@@ -79,6 +88,8 @@ static void finish_parallel_checkout(void)
 	if (parallel_checkout.status == PC_UNINITIALIZED)
 		BUG("cannot finish parallel checkout: not initialized yet");
 
+	for (size_t i = 0; i < parallel_checkout.nr; i++)
+		free(parallel_checkout.items[i].lfs_object);
 	free(parallel_checkout.items);
 	memset(&parallel_checkout, 0, sizeof(parallel_checkout));
 }
@@ -155,10 +166,24 @@ int enqueue_checkout(struct cache_entry *ce, struct conv_attrs *ca,
 		     int *checkout_counter)
 {
 	struct parallel_checkout_item *pc_item;
+	char *lfs_object = NULL;
+	size_t lfs_object_size = 0;
 
-	if (parallel_checkout.status != PC_ACCEPTING_ENTRIES ||
-	    !is_eligible_for_parallel_checkout(ce, ca))
+	if (parallel_checkout.status != PC_ACCEPTING_ENTRIES)
 		return -1;
+	if (!is_eligible_for_parallel_checkout(ce, ca)) {
+		if (S_ISREG(ce->ce_mode))
+			lfs_object = convert_lfs_object(the_repository, ca,
+							&ce->oid,
+							&lfs_object_size);
+		if (!lfs_object)
+			return -1;
+		if (sizeof(struct pc_item_fixed_portion) + ce->ce_namelen +
+		    strlen(lfs_object) > LARGE_PACKET_DATA_MAX) {
+			free(lfs_object);
+			return -1;
+		}
+	}
 
 	ALLOC_GROW(parallel_checkout.items, parallel_checkout.nr + 1,
 		   parallel_checkout.alloc);
@@ -169,7 +194,10 @@ int enqueue_checkout(struct cache_entry *ce, struct conv_attrs *ca,
 	pc_item->status = PC_ITEM_PENDING;
 	pc_item->id = parallel_checkout.nr;
 	pc_item->checkout_counter = checkout_counter;
+	pc_item->lfs_object = lfs_object;
+	pc_item->lfs_object_size = lfs_object_size;
 	parallel_checkout.nr++;
+	parallel_checkout.cost += item_cost(pc_item);
 
 	return 0;
 }
@@ -193,6 +221,10 @@ static int handle_results(struct checkout *state)
 	int ret = 0;
 	size_t i;
 	int have_pending = 0;
+	struct checkout retry_state = *state;
+
+	/* The items passed this check before their old files were removed. */
+	retry_state.not_new = 0;
 
 	/*
 	 * We first update the successfully written entries with the collected
@@ -236,7 +268,7 @@ static int handle_results(struct checkout *state)
 			 * add any extra overhead.
 			 */
 			ret |= checkout_entry_ca(pc_item->ce, &pc_item->ca,
-						 state, NULL,
+						 &retry_state, NULL,
 						 pc_item->checkout_counter);
 			advance_progress_meter();
 			break;
@@ -320,6 +352,40 @@ static int write_pc_item_to_fd(struct parallel_checkout_item *pc_item, int fd,
 	return 0;
 }
 
+/* Return 1 if the object is not as expected, so that the item is retried. */
+static int copy_lfs_object(struct parallel_checkout_item *pc_item, int fd,
+			   const char *path)
+{
+	const size_t chunk_len = 1024 * 1024;
+	char *buf;
+	size_t copied = 0;
+	ssize_t n;
+	struct stat st;
+	int ret = 0, src = open(pc_item->lfs_object, O_RDONLY);
+
+	if (src < 0)
+		return 1;
+	if (fstat(src, &st) ||
+	    (uintmax_t)st.st_size != pc_item->lfs_object_size) {
+		close(src);
+		return 1;
+	}
+
+	buf = xmalloc(chunk_len);
+	while ((n = xread(src, buf, chunk_len)) > 0) {
+		if (write_in_full(fd, buf, n) < 0) {
+			ret = error_errno("unable to write file '%s'", path);
+			break;
+		}
+		copied += n;
+	}
+	if (!ret && (n < 0 || copied != pc_item->lfs_object_size))
+		ret = 1;
+	free(buf);
+	close(src);
+	return ret;
+}
+
 static int close_and_clear(int *fd)
 {
 	int ret = 0;
@@ -336,7 +402,7 @@ void write_pc_item(struct parallel_checkout_item *pc_item,
 		   struct checkout *state)
 {
 	unsigned int mode = (pc_item->ce->ce_mode & 0100) ? 0777 : 0666;
-	int fd = -1, fstat_done = 0;
+	int fd = -1, fstat_done = 0, ret;
 	struct strbuf path = STRBUF_INIT;
 	const char *dir_sep;
 
@@ -379,9 +445,13 @@ void write_pc_item(struct parallel_checkout_item *pc_item,
 		goto out;
 	}
 
-	if (write_pc_item_to_fd(pc_item, fd, path.buf)) {
-		/* Error was already reported. */
-		pc_item->status = PC_ITEM_FAILED;
+	if (pc_item->lfs_object)
+		ret = copy_lfs_object(pc_item, fd, path.buf);
+	else
+		ret = write_pc_item_to_fd(pc_item, fd, path.buf);
+	if (ret) {
+		/* An error was reported unless the item is to be retried. */
+		pc_item->status = ret > 0 ? PC_ITEM_COLLIDED : PC_ITEM_FAILED;
 		close_and_clear(&fd);
 		unlink(path.buf);
 		goto out;
@@ -423,13 +493,15 @@ static void send_one_item(int fd, struct parallel_checkout_item *pc_item)
 	size_t name_len = pc_item->ce->ce_namelen;
 	size_t working_tree_encoding_len = working_tree_encoding ?
 					   strlen(working_tree_encoding) : 0;
+	size_t lfs_object_len = pc_item->lfs_object ?
+				strlen(pc_item->lfs_object) : 0;
 
 	/*
 	 * Any changes in the calculation of the message size must also be made
-	 * in is_eligible_for_parallel_checkout().
+	 * in is_eligible_for_parallel_checkout() and enqueue_checkout().
 	 */
 	len_data = sizeof(struct pc_item_fixed_portion) + name_len +
-		   working_tree_encoding_len;
+		   working_tree_encoding_len + lfs_object_len;
 
 	data = xmalloc(len_data);
 
@@ -440,6 +512,8 @@ static void send_one_item(int fd, struct parallel_checkout_item *pc_item)
 	fixed_portion->ident = pc_item->ca.ident;
 	fixed_portion->name_len = name_len;
 	fixed_portion->working_tree_encoding_len = working_tree_encoding_len;
+	fixed_portion->lfs_object_len = lfs_object_len;
+	fixed_portion->lfs_object_size = pc_item->lfs_object_size;
 	oidcpy(&fixed_portion->oid, &pc_item->ce->oid);
 
 	variant = data + sizeof(*fixed_portion);
@@ -448,6 +522,8 @@ static void send_one_item(int fd, struct parallel_checkout_item *pc_item)
 		variant += working_tree_encoding_len;
 	}
 	memcpy(variant, pc_item->ce->name, name_len);
+	if (lfs_object_len)
+		memcpy(variant + name_len, pc_item->lfs_object, lfs_object_len);
 
 	packet_write(fd, data, len_data);
 
@@ -467,8 +543,9 @@ static void send_batch(int fd, size_t start, size_t nr)
 static struct pc_worker *setup_workers(struct checkout *state, int num_workers)
 {
 	struct pc_worker *workers;
-	int i, workers_with_one_extra_item;
-	size_t base_batch_size, batch_beginning = 0;
+	int i;
+	size_t batch_beginning = 0;
+	uintmax_t remaining_cost = parallel_checkout.cost;
 
 	ALLOC_ARRAY(workers, num_workers);
 
@@ -487,16 +564,25 @@ static struct pc_worker *setup_workers(struct checkout *state, int num_workers)
 			die("failed to spawn checkout worker");
 	}
 
-	base_batch_size = parallel_checkout.nr / num_workers;
-	workers_with_one_extra_item = parallel_checkout.nr % num_workers;
-
 	for (i = 0; i < num_workers; i++) {
 		struct pc_worker *worker = &workers[i];
-		size_t batch_size = base_batch_size;
+		int workers_after = num_workers - i - 1;
+		uintmax_t share = remaining_cost / (workers_after + 1);
+		uintmax_t batch_cost = 0;
+		size_t batch_size = 0;
 
-		/* distribute the extra work evenly */
-		if (i < workers_with_one_extra_item)
+		/* Leave at least one item for each of the other workers. */
+		while (batch_beginning + batch_size + workers_after <
+		       parallel_checkout.nr) {
+			uintmax_t cost = item_cost(&parallel_checkout.items[
+						batch_beginning + batch_size]);
+
+			if (batch_size && batch_cost + cost / 2 > share)
+				break;
+			batch_cost += cost;
 			batch_size++;
+		}
+		remaining_cost -= batch_cost;
 
 		send_batch(worker->cp.in, batch_beginning, batch_size);
 		worker->next_item_to_complete = batch_beginning;
@@ -678,7 +764,9 @@ int run_parallel_checkout(struct checkout *state, int num_workers, int threshold
 	if (num_workers > POLL_MAX_DESCRIPTORS)
 		num_workers = POLL_MAX_DESCRIPTORS;
 
-	if (num_workers <= 1 || parallel_checkout.nr < threshold) {
+	/* A few large files are worth as much as many small ones. */
+	if (num_workers <= 1 ||
+	    parallel_checkout.cost < (uintmax_t)threshold * COST_PER_ITEM) {
 		write_items_sequentially(state);
 	} else {
 		struct pc_worker *workers = setup_workers(state, num_workers);

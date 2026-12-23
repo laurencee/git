@@ -1114,6 +1114,24 @@ static char *read_lfs_pointer(struct repository *r,
 	return pointer;
 }
 
+char *convert_lfs_object(struct repository *r, const struct conv_attrs *ca,
+			 const struct object_id *oid, size_t *size)
+{
+	char *pointer, *path;
+	size_t len;
+
+	if (!ca->drv || !can_use_lfs_store(ca->drv) || ca->ident ||
+	    ca->working_tree_encoding || ca->crlf_action != CRLF_BINARY)
+		return NULL;
+
+	pointer = read_lfs_pointer(r, oid, OBJECT_INFO_LOOKUP_REPLACE, &len);
+	if (!pointer)
+		return NULL;
+	path = lfs_store_object(r, pointer, len, size);
+	free(pointer);
+	return path;
+}
+
 int convert_lfs_size_differs(struct index_state *istate, const char *path,
 			     const struct object_id *oid, size_t size)
 {

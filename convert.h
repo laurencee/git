@@ -8,6 +8,7 @@
 #include "string-list.h"
 
 struct index_state;
+struct repository;
 struct strbuf;
 
 #define CONV_EOL_RNDTRP_DIE   (1<<0) /* Die if CRLF to LF to CRLF is different */
@@ -141,6 +142,12 @@ static inline int would_convert_to_git(struct index_state *istate,
 {
 	return convert_to_git(istate, path, NULL, 0, NULL, 0);
 }
+/*
+ * Return the path and size of the local Git LFS object that has the working
+ * tree content of the blob, or NULL if the blob has to be converted.
+ */
+char *convert_lfs_object(struct repository *r, const struct conv_attrs *ca,
+			 const struct object_id *oid, size_t *size);
 /*
  * Return whether a file of this size cannot be the content of the Git LFS
  * pointer in the blob. If unsure, return 0.

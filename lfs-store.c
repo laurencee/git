@@ -294,6 +294,19 @@ int lfs_store_pointer_size(struct repository *r, const char *src, size_t len,
 	return parse_pointer(src, len, &hex, size) && get_store(r);
 }
 
+char *lfs_store_object(struct repository *r, const char *src, size_t len,
+		       size_t *size)
+{
+	struct strbuf path = STRBUF_INIT;
+	struct stat st;
+
+	if (find_object(r, src, len, &path, size) && !stat(path.buf, &st) &&
+	    S_ISREG(st.st_mode) && (uintmax_t)st.st_size == *size)
+		return strbuf_detach(&path, NULL);
+	strbuf_release(&path);
+	return NULL;
+}
+
 int lfs_store_smudge(struct repository *r, const char *src, size_t len,
 		     struct strbuf *dst)
 {
