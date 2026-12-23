@@ -331,6 +331,15 @@ static void refname_hash_init(struct hashmap *map)
 	hashmap_init(map, refname_hash_entry_cmp, NULL, 0);
 }
 
+static void refname_hash_init_existing(struct hashmap *map, const char *prefix)
+{
+	struct refs_for_each_ref_options opts = { .prefix = prefix };
+
+	refname_hash_init(map);
+	refs_for_each_ref_ext(get_main_ref_store(the_repository),
+			      add_one_refname, map, &opts);
+}
+
 static int refname_hash_exists(struct hashmap *map, const char *refname)
 {
 	return !!hashmap_get_from_hash(map, strhash(refname), refname);
@@ -365,12 +374,9 @@ static void find_non_local_tags(const struct ref *refs,
 	const struct ref *ref;
 	struct refname_hash_entry *item = NULL;
 
-	refname_hash_init(&existing_refs);
+	refname_hash_init_existing(&existing_refs, "refs/tags/");
 	refname_hash_init(&remote_refs);
 	create_fetch_oidset(head, &fetch_oids);
-
-	refs_for_each_ref(get_main_ref_store(the_repository), add_one_refname,
-			  &existing_refs);
 
 	/*
 	 * If we already have a transaction, then we need to filter out all
@@ -511,6 +517,31 @@ static void filter_prefetch_refspec(struct refspec *rs)
 	}
 }
 
+/* Returns the longest string that the names of all peer refs start with. */
+static char *common_peer_prefix(const struct ref *ref_map)
+{
+	const char *first = NULL;
+	size_t len = 0;
+
+	for (; ref_map; ref_map = ref_map->next) {
+		const char *name;
+		size_t i = 0;
+
+		if (!ref_map->peer_ref)
+			continue;
+		name = ref_map->peer_ref->name;
+		if (!first) {
+			first = name;
+			len = strlen(name);
+		}
+		while (i < len && first[i] == name[i])
+			i++;
+		len = i;
+	}
+
+	return first ? xmemdupz(first, len) : NULL;
+}
+
 static struct ref *get_ref_map(struct remote *remote,
 			       const struct ref *remote_refs,
 			       struct refspec *rs,
@@ -525,7 +556,7 @@ static struct ref *get_ref_map(struct remote *remote,
 	struct ref *orefs = NULL, **oref_tail = &orefs;
 
 	struct hashmap existing_refs;
-	int existing_refs_populated = 0;
+	char *prefix;
 
 	filter_prefetch_refspec(rs);
 	if (remote)
@@ -639,19 +670,16 @@ static struct ref *get_ref_map(struct remote *remote,
 
 	ref_map = ref_remove_duplicates(ref_map);
 
+	prefix = common_peer_prefix(ref_map);
+	if (!prefix)
+		return ref_map;
+
+	refname_hash_init_existing(&existing_refs, prefix);
 	for (rm = ref_map; rm; rm = rm->next) {
 		if (rm->peer_ref) {
 			const char *refname = rm->peer_ref->name;
 			struct refname_hash_entry *peer_item;
 			unsigned int hash = strhash(refname);
-
-			if (!existing_refs_populated) {
-				refname_hash_init(&existing_refs);
-				refs_for_each_ref(get_main_ref_store(the_repository),
-						  add_one_refname,
-						  &existing_refs);
-				existing_refs_populated = 1;
-			}
 
 			peer_item = hashmap_get_entry_from_hash(&existing_refs,
 						hash, refname,
@@ -662,8 +690,8 @@ static struct ref *get_ref_map(struct remote *remote,
 			}
 		}
 	}
-	if (existing_refs_populated)
-		hashmap_clear_and_free(&existing_refs, struct refname_hash_entry, ent);
+	hashmap_clear_and_free(&existing_refs, struct refname_hash_entry, ent);
+	free(prefix);
 
 	return ref_map;
 }
