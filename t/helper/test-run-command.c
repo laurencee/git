@@ -18,6 +18,7 @@
 #include "string-list.h"
 #include "thread-utils.h"
 #include "wildmatch.h"
+#include "write-or-die.h"
 
 static int number_callbacks;
 static int max_callbacks = 4;
@@ -441,6 +442,39 @@ static int inherit_handle_child(void)
 	return 0;
 }
 
+/*
+ * Start the command early, with " early" in $EARLY, then again with the same
+ * arguments, or with an additional one. Send it a line and print what it
+ * answers.
+ */
+static int start_early(const char **args, const char *additional)
+{
+	struct child_process early = CHILD_PROCESS_INIT;
+	struct child_process cp = CHILD_PROCESS_INIT;
+	struct strbuf answer = STRBUF_INIT;
+
+	early.in = early.out = cp.in = cp.out = -1;
+	strvec_pushv(&early.args, args);
+	strvec_pushv(&cp.args, args);
+	if (additional)
+		strvec_push(&cp.args, additional);
+
+	setenv("EARLY", " early", 1);
+	start_command_early(&early);
+	unsetenv("EARLY");
+	if (start_command(&cp))
+		die("cannot start %s", args[0]);
+	write_or_die(cp.in, "hello\n", 6);
+	close(cp.in);
+	if (strbuf_read(&answer, cp.out, 0) < 0)
+		die_errno("no answer");
+	close(cp.out);
+	fputs(answer.buf, stdout);
+
+	strbuf_release(&answer);
+	return finish_command(&cp);
+}
+
 int cmd__run_command(int argc, const char **argv)
 {
 	struct child_process proc = CHILD_PROCESS_INIT;
@@ -498,6 +532,14 @@ int cmd__run_command(int argc, const char **argv)
 	}
 	if (!strcmp(argv[1], "run-command")) {
 		ret = run_command(&proc);
+		goto cleanup;
+	}
+	if (!strcmp(argv[1], "start-early")) {
+		ret = start_early(argv + 2, NULL);
+		goto cleanup;
+	}
+	if (!strcmp(argv[1], "start-early-unused")) {
+		ret = start_early(argv + 2, "other");
 		goto cleanup;
 	}
 

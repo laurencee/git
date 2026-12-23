@@ -187,6 +187,27 @@ cleanup_parallel () {
 	fi
 }
 
+test_expect_success 'a command started early is taken over' '
+	write_script early <<-\EOF &&
+	echo "started$EARLY $*" >>early.log
+	sed "s/^/got /"
+	EOF
+	test_when_finished "rm -f early.log" &&
+	test-tool run-command start-early ./early one "two three" >actual &&
+	echo "got hello" >expect &&
+	test_cmp expect actual &&
+	echo "started early one two three" >expect &&
+	test_cmp expect early.log
+'
+
+test_expect_success 'a command with other arguments starts anew' '
+	test_when_finished "rm -f early.log" &&
+	test-tool run-command start-early-unused ./early one >actual &&
+	echo "got hello" >expect &&
+	test_cmp expect actual &&
+	grep "^started one other$" early.log
+'
+
 test_expect_success MINGW 'setup poll descriptor limit test' '
 	write_script wait-for-release <<-\EOF
 	echo started >>"$1"

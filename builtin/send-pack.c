@@ -238,6 +238,9 @@ int cmd_send_pack(int argc,
 	args.push_options = push_options.nr ? &push_options : NULL;
 	args.url = dest;
 
+	if (from_stdin && args.stateless_rpc && !dry_run && progress != -1)
+		send_pack_start_early(repo, &args);
+
 	if (from_stdin) {
 		if (args.stateless_rpc) {
 			const char *buf;

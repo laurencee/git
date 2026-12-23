@@ -1157,7 +1157,7 @@ static int odb_pack_generator_async_finish(struct odb_pack_generator *_generator
  */
 static bool can_generate_pack_async(const struct odb_generate_pack_options *opts)
 {
-	return odb_pack_objects && HAVE_THREADS &&
+	return odb_pack_objects && HAVE_THREADS && !opts->start_early &&
 	       opts->haves.nr &&
 	       !opts->pack_objects_hook && !opts->shallow &&
 	       !opts->uri_protocols && !opts->filter_spec &&
@@ -1305,6 +1305,14 @@ static int odb_source_files_generate_pack(struct odb_source *source,
 	cp->err = opts->progress_fd;
 	cp->clean_on_exit = 1;
 	cp->out_pipe_size = PACK_PIPE_SIZE;
+
+	if (opts->start_early) {
+		start_command_early(cp);
+		strbuf_release(&generator->revs);
+		free(generator);
+		*out = NULL;
+		return 0;
+	}
 
 	if (start_command(cp)) {
 		strbuf_release(&generator->revs);

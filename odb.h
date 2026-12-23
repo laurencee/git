@@ -658,6 +658,13 @@ int odb_write_object_stream(struct object_database *odb,
  * Options for generating a packfile via `odb_generate_pack()`.
  */
 struct odb_generate_pack_options {
+	/*
+	 * Only let the generator initialize, for a later call with otherwise
+	 * the same options, and without any objects. There is no generator to
+	 * finish then.
+	 */
+	unsigned start_early : 1;
+
 	/* Tips of the object graph that shall be packed. */
 	struct oid_array wants;
 

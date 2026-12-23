@@ -42,6 +42,13 @@ int option_parse_push_signed(const struct option *opt,
 			     const char *arg, int unset);
 
 /*
+ * Let the program that generates the pack for a stateless RPC initialize while
+ * the caller of send_pack() still waits for the refs to push.
+ */
+void send_pack_start_early(struct repository *r,
+			   const struct send_pack_args *args);
+
+/*
  * Compute a packfile and write it to a file descriptor. The `fd` array needs
  * to contain two file descriptors: `fd[0]` is the file descriptor used as
  * input for the packet reader, whereas `fd[1]` is the file descriptor the

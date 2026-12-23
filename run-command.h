@@ -236,6 +236,23 @@ int finish_command(struct child_process *);
 int finish_command_in_signal(struct child_process *);
 
 /**
+ * Start a command that will probably be needed, so that it can initialize in
+ * the meantime. The next start_command() with the same properties takes it
+ * over instead of starting another one. If there is none, the command is
+ * terminated at exit, so it must not have any effect before it has read its
+ * standard input, for which "in" has to be -1. "out" has to be -1 as well. Does
+ * nothing if the command cannot be started, or if another one has not been
+ * taken over yet. Clears "cmd".
+ */
+void start_command_early(struct child_process *cmd);
+
+/**
+ * Terminate a command started with start_command() and wait for it, without
+ * reporting how it ended.  Closes the pipe to its standard input, if any.
+ */
+void terminate_command(struct child_process *);
+
+/**
  * A convenience function that encapsulates a sequence of
  * start_command() followed by finish_command(). Takes a pointer
  * to a `struct child_process` that specifies the details.

@@ -1107,6 +1107,13 @@ retry:
 	return err;
 }
 
+static void prepare_client(struct child_process *client)
+{
+	client->in = -1;
+	client->out = -1;
+	client->git_cmd = 1;
+}
+
 static int rpc_service(struct rpc_state *rpc, struct discovery *heads,
 		       const char **client_argv, const struct strbuf *preamble,
 		       struct strbuf *rpc_result)
@@ -1116,9 +1123,7 @@ static int rpc_service(struct rpc_state *rpc, struct discovery *heads,
 	struct child_process client = CHILD_PROCESS_INIT;
 	int err = 0;
 
-	client.in = -1;
-	client.out = -1;
-	client.git_cmd = 1;
+	prepare_client(&client);
 	strvec_pushv(&client.args, client_argv);
 	if (start_command(&client))
 		exit(1);
@@ -1375,45 +1380,63 @@ static int push_dav(const char **specs)
 	return 0;
 }
 
-static int push_git(struct discovery *heads, const char **specs)
+static void set_send_pack_args(struct strvec *args)
 {
-	struct rpc_state rpc = RPC_STATE_INIT;
-	int i, err;
-	struct strvec args;
 	struct string_list_item *cas_option;
-	struct strbuf preamble = STRBUF_INIT;
-	struct strbuf rpc_result = STRBUF_INIT;
 
-	strvec_init(&args);
-	strvec_pushl(&args, "send-pack", "--stateless-rpc", "--helper-status",
+	strvec_pushl(args, "send-pack", "--stateless-rpc", "--helper-status",
 		     NULL);
 
 	if (options.thin)
-		strvec_push(&args, "--thin");
+		strvec_push(args, "--thin");
 	if (options.dry_run)
-		strvec_push(&args, "--dry-run");
+		strvec_push(args, "--dry-run");
 	if (options.push_cert == SEND_PACK_PUSH_CERT_ALWAYS)
-		strvec_push(&args, "--signed=yes");
+		strvec_push(args, "--signed=yes");
 	else if (options.push_cert == SEND_PACK_PUSH_CERT_IF_ASKED)
-		strvec_push(&args, "--signed=if-asked");
+		strvec_push(args, "--signed=if-asked");
 	if (options.atomic)
-		strvec_push(&args, "--atomic");
+		strvec_push(args, "--atomic");
 	if (options.verbosity == 0)
-		strvec_push(&args, "--quiet");
+		strvec_push(args, "--quiet");
 	else if (options.verbosity > 1)
-		strvec_push(&args, "--verbose");
-	for (i = 0; i < options.push_options.nr; i++)
-		strvec_pushf(&args, "--push-option=%s",
+		strvec_push(args, "--verbose");
+	for (size_t i = 0; i < options.push_options.nr; i++)
+		strvec_pushf(args, "--push-option=%s",
 			     options.push_options.items[i].string);
-	strvec_push(&args, options.progress ? "--progress" : "--no-progress");
+	strvec_push(args, options.progress ? "--progress" : "--no-progress");
 	for_each_string_list_item(cas_option, &cas_options)
-		strvec_push(&args, cas_option->string);
-	strvec_push(&args, url.buf);
+		strvec_push(args, cas_option->string);
+	strvec_push(args, url.buf);
 
 	if (options.force_if_includes)
-		strvec_push(&args, "--force-if-includes");
+		strvec_push(args, "--force-if-includes");
 
-	strvec_push(&args, "--stdin");
+	strvec_push(args, "--stdin");
+}
+
+/*
+ * The "push" command follows once Git has the refs and has run its hook. Its
+ * options are not known yet, but it usually has none that matter here.
+ */
+static void start_send_pack_early(void)
+{
+	struct child_process client = CHILD_PROCESS_INIT;
+
+	prepare_client(&client);
+	set_send_pack_args(&client.args);
+	start_command_early(&client);
+}
+
+static int push_git(struct discovery *heads, const char **specs)
+{
+	struct rpc_state rpc = RPC_STATE_INIT;
+	int err;
+	struct strvec args = STRVEC_INIT;
+	struct strbuf preamble = STRBUF_INIT;
+	struct strbuf rpc_result = STRBUF_INIT;
+
+	set_send_pack_args(&args);
 	for (; *specs; specs++)
 		packet_buf_write(&preamble, "%s\n", *specs);
 	packet_buf_flush(&preamble);
@@ -1627,7 +1650,10 @@ int cmd_main(int argc, const char **argv)
 
 		} else if (!strcmp(buf.buf, "list") || starts_with(buf.buf, "list ")) {
 			int for_push = !!strstr(buf.buf + 4, "for-push");
+			if (for_push)
+				http_after_request = start_send_pack_early;
 			output_refs(get_refs(for_push));
+			http_after_request = NULL;
 
 		} else if (starts_with(buf.buf, "push ")) {
 			parse_push(&buf);

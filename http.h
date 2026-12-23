@@ -50,6 +50,14 @@ int seek_buffer(void *clientp, curl_off_t offset, int origin);
 struct active_request_slot *get_active_slot(void);
 int start_active_slot(struct active_request_slot *slot);
 void run_active_slot(struct active_request_slot *slot);
+
+/*
+ * If set, run_active_slot() calls this once for each request after it has sent
+ * that, for work that can be done while the server handles it. Not called when
+ * cookies are used.
+ */
+extern void (*http_after_request)(void);
+
 void finish_all_active_slots(void);
 
 /*

@@ -55,6 +55,37 @@ static void append_negative_object(struct repository *r,
 	oid_array_append(haves, oid);
 }
 
+static void set_pack_options(struct repository *r,
+			     struct odb_generate_pack_options *opts,
+			     const struct send_pack_args *args)
+{
+	opts->thin = args->use_thin_pack;
+	opts->ofs_delta = args->use_ofs_delta;
+	if (args->progress)
+		opts->progress = ODB_GENERATE_PACK_PROGRESS_VERBOSE;
+	opts->shallow = is_repository_shallow(r);
+	opts->disable_bitmaps = args->disable_bitmaps;
+}
+
+void send_pack_start_early(struct repository *r,
+			   const struct send_pack_args *args)
+{
+	struct odb_generate_pack_options opts = ODB_GENERATE_PACK_OPTIONS_INIT;
+	struct odb_pack_generator *generator;
+	struct send_pack_args expected = *args;
+	int use_bitmaps;
+
+	/* What send_pack() sets with a server that supports everything. */
+	expected.use_ofs_delta = 1;
+	if (!repo_config_get_bool(r, "push.usebitmaps", &use_bitmaps))
+		expected.disable_bitmaps = !use_bitmaps;
+
+	set_pack_options(r, &opts, &expected);
+	opts.start_early = 1;
+	odb_generate_pack(r->objects, &generator, &opts);
+	odb_generate_pack_options_release(&opts);
+}
+
 /*
  * Make a pack stream and spit it out into file descriptor fd
  */
@@ -69,12 +100,7 @@ static int pack_objects(struct repository *r,
 
 	trace2_region_enter("send_pack", "pack_objects", r);
 
-	opts.thin = args->use_thin_pack;
-	opts.ofs_delta = args->use_ofs_delta;
-	if (args->progress)
-		opts.progress = ODB_GENERATE_PACK_PROGRESS_VERBOSE;
-	opts.shallow = is_repository_shallow(r);
-	opts.disable_bitmaps = args->disable_bitmaps;
+	set_pack_options(r, &opts, args);
 
 	/*
 	 * The pack is either written directly to the remote's descriptor, or,

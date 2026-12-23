@@ -786,12 +786,86 @@ int pipe_with_size(int fd[2], unsigned int size MAYBE_UNUSED)
 	return pipe(fd);
 }
 
+/* Its pid is 0 if there is none. */
+static struct child_process early_command = CHILD_PROCESS_INIT;
+
+static int strvec_equal(const struct strvec *a, const struct strvec *b)
+{
+	if (a->nr != b->nr)
+		return 0;
+	for (size_t i = 0; i < a->nr; i++)
+		if (strcmp(a->v[i], b->v[i]))
+			return 0;
+	return 1;
+}
+
+static int can_start_early(const struct child_process *cmd)
+{
+	return cmd->in == -1 && cmd->out == -1 && !cmd->err && !cmd->dir &&
+		!cmd->no_stdin && !cmd->no_stdout && !cmd->no_stderr &&
+		!cmd->stdout_to_stderr && !cmd->use_shell &&
+		!cmd->odb_to_close && !cmd->close_fd_above_stderr;
+}
+
+static int take_over_early_command(struct child_process *cmd)
+{
+	struct child_process *early = &early_command;
+
+	if (!early->pid || !can_start_early(cmd) ||
+	    early->git_cmd != cmd->git_cmd ||
+	    early->out_pipe_size != cmd->out_pipe_size ||
+	    !strvec_equal(&early->args, &cmd->args) ||
+	    !strvec_equal(&early->env, &cmd->env))
+		return 0;
+
+	cmd->pid = early->pid;
+	cmd->in = early->in;
+	cmd->out = early->out;
+	cmd->trace2_child_id = early->trace2_child_id;
+	cmd->trace2_child_us_start = early->trace2_child_us_start;
+	clear_child_for_cleanup(cmd->pid);
+	if (cmd->clean_on_exit)
+		mark_child_for_cleanup(cmd->pid, cmd);
+
+	child_process_clear(early);
+	child_process_init(early);
+	return 1;
+}
+
+void start_command_early(struct child_process *cmd)
+{
+	struct child_process *early = &early_command;
+
+	if (!can_start_early(cmd))
+		BUG("this kind of command cannot start early");
+	if (early->pid) {
+		child_process_clear(cmd);
+		return;
+	}
+
+	*early = *cmd;
+	child_process_init(cmd);
+	early->clean_on_exit = 1;
+	early->silent_exec_failure = 1;
+	if (start_command(early)) {
+		child_process_init(early);
+		return;
+	}
+
+	/* Other children must not keep these pipes open. */
+	set_cloexec(early->in);
+	set_cloexec(early->out);
+}
+
 int start_command(struct child_process *cmd)
 {
 	int need_in, need_out, need_err;
 	int fdin[2], fdout[2], fderr[2];
 	int failed_errno;
 	const char *str;
+
+	if (take_over_early_command(cmd))
+		return 0;
 
 	/*
 	 * In case of errors we must keep the promise to close FDs
@@ -1130,6 +1204,17 @@ int finish_command(struct child_process *cmd)
 	child_process_clear(cmd);
 	invalidate_lstat_cache();
 	return ret;
+}
+
+void terminate_command(struct child_process *cmd)
+{
+	kill(cmd->pid, SIGTERM);
+	if (cmd->in > 0)
+		close(cmd->in);
+
+	finish_command_in_signal(cmd);
+	clear_child_for_cleanup(cmd->pid);
+	child_process_clear(cmd);
 }
 
 int finish_command_in_signal(struct child_process *cmd)

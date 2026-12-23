@@ -1897,6 +1897,16 @@ void step_active_slots(void)
 	}
 }
 
+void (*http_after_request)(void);
+
+static int has_sent_request(struct active_request_slot *slot)
+{
+	long size;
+
+	return !curl_easy_getinfo(slot->curl, CURLINFO_REQUEST_SIZE, &size) &&
+	       size > 0;
+}
+
 void run_active_slot(struct active_request_slot *slot)
 {
 	fd_set readfds;
@@ -1904,7 +1914,19 @@ void run_active_slot(struct active_request_slot *slot)
 	fd_set excfds;
 	int max_fd;
 	struct timeval select_timeout;
+	void (*after_request)(void) = http_after_request;
 	int finished = 0;
+
+	/* The response may set cookies that the next request must send. */
+	if (curl_cookie_file)
+		after_request = NULL;
+
+	/*
+	 * If that starts another request, the end of this one must not end its
+	 * session, which the caller may still need.
+	 */
+	if (http_after_request)
+		min_curl_sessions++;
 
 	slot->finished = &finished;
 	while (!finished) {
@@ -1912,6 +1934,13 @@ void run_active_slot(struct active_request_slot *slot)
 
 		if (slot->in_use) {
 			long curl_timeout;
+
+			if (after_request && has_sent_request(slot) &&
+			    active_requests < max_requests) {
+				after_request();
+				after_request = NULL;
+			}
+
 			curl_multi_timeout(curlm, &curl_timeout);
 			if (curl_timeout == 0) {
 				continue;
@@ -1970,6 +1999,9 @@ void run_active_slot(struct active_request_slot *slot)
 	 * invalid, i.e. &finished.  We clear it here to assure them.
 	 */
 	slot->finished = NULL;
+
+	if (http_after_request)
+		min_curl_sessions--;
 }
 
 static void release_active_slot(struct active_request_slot *slot)
