@@ -1,0 +1,433 @@
+#include "git-compat-util.h"
+#include "abspath.h"
+#include "config.h"
+#include "dir.h"
+#include "environment.h"
+#include "gettext.h"
+#include "hash.h"
+#include "hex.h"
+#include "hook.h"
+#include "lfs-store.h"
+#include "object-name.h"
+#include "path.h"
+#include "read-cache-ll.h"
+#include "repository.h"
+#include "strbuf.h"
+#include "tempfile.h"
+#include "utf8.h"
+
+#define POINTER_START "version https://git-lfs.github.com/spec/v1\noid sha256:"
+#define POINTER_SIZE "\nsize "
+
+/* How much of a file Git LFS examines to tell whether it is a pointer. */
+#define POINTER_MAX_LEN 1024
+
+#define CLEAN_CHUNK_LEN (1024 * 1024)
+
+struct content_hash {
+	struct git_hash_ctx ctx;
+	void *cng;
+};
+
+#ifdef GIT_WINDOWS_NATIVE
+#include "compat/win32/lazyload.h"
+
+/*
+ * From this size on, the SHA-256 instructions that Windows uses save more
+ * time than loading its DLL takes.
+ */
+#define CNG_MIN_LEN (1024 * 1024)
+
+/* BCRYPT_SHA256_ALG_HANDLE in bcrypt.h */
+#define CNG_SHA256 ((void *)(uintptr_t)0x41)
+
+DECLARE_PROC_ADDR(bcrypt.dll, LONG, WINAPI, BCryptCreateHash, void *, void **,
+		  UCHAR *, ULONG, UCHAR *, ULONG, ULONG);
+DECLARE_PROC_ADDR(bcrypt.dll, LONG, WINAPI, BCryptHashData, void *, UCHAR *,
+		  ULONG, ULONG);
+DECLARE_PROC_ADDR(bcrypt.dll, LONG, WINAPI, BCryptFinishHash, void *, UCHAR *,
+		  ULONG, ULONG);
+DECLARE_PROC_ADDR(bcrypt.dll, LONG, WINAPI, BCryptDestroyHash, void *);
+
+static void *cng_start(uintmax_t len)
+{
+	void *hash;
+
+	if (len < CNG_MIN_LEN || !INIT_PROC_ADDR(BCryptCreateHash) ||
+	    !INIT_PROC_ADDR(BCryptHashData) ||
+	    !INIT_PROC_ADDR(BCryptFinishHash) ||
+	    !INIT_PROC_ADDR(BCryptDestroyHash) ||
+	    BCryptCreateHash(CNG_SHA256, &hash, NULL, 0, NULL, 0, 0))
+		return NULL;
+	return hash;
+}
+
+static void cng_update(void *hash, const char *buf, size_t len)
+{
+	if (BCryptHashData(hash, (UCHAR *)buf, len, 0))
+		die(_("could not hash the content of a Git LFS object"));
+}
+
+static void cng_end(void *hash, unsigned char *out)
+{
+	if (out && BCryptFinishHash(hash, out, GIT_SHA256_RAWSZ, 0))
+		die(_("could not hash the content of a Git LFS object"));
+	BCryptDestroyHash(hash);
+}
+#else
+#define cng_start(len) ((void)(len), NULL)
+#define cng_update(hash, buf, len) do { } while (0)
+#define cng_end(hash, out) do { } while (0)
+#endif
+
+/* "len" is the expected length, which only affects the speed. */
+static void content_hash_init(struct content_hash *hash, uintmax_t len)
+{
+	hash->cng = cng_start(len);
+	if (!hash->cng)
+		git_hash_init(&hash->ctx, &hash_algos[GIT_HASH_SHA256]);
+}
+
+static void content_hash_update(struct content_hash *hash, const char *buf,
+				size_t len)
+{
+	if (hash->cng)
+		cng_update(hash->cng, buf, len);
+	else
+		git_hash_update(&hash->ctx, buf, len);
+}
+
+/* Ends the hash. "out" may be NULL if the result is not needed. */
+static void content_hash_end(struct content_hash *hash, unsigned char *out)
+{
+	if (hash->cng)
+		cng_end(hash->cng, out);
+	else if (out)
+		git_hash_final(out, &hash->ctx);
+	else
+		git_hash_discard(&hash->ctx);
+}
+
+static int find_unsupported_setting(const char *var, const char *value UNUSED,
+				    const struct config_context *ctx UNUSED,
+				    void *found)
+{
+	if (!strcmp(var, "lfs.fetchinclude") ||
+	    !strcmp(var, "lfs.fetchexclude") ||
+	    starts_with(var, "lfs.extension."))
+		*(int *)found = 1;
+	return 0;
+}
+
+static int find_unsupported_in_lfsconfig(const char *var, const char *value,
+					 const struct config_context *ctx,
+					 void *found)
+{
+	/* Git LFS follows these. */
+	if (!strcmp(var, "include.path") || starts_with(var, "includeif."))
+		*(int *)found = 1;
+	return find_unsupported_setting(var, value, ctx, found);
+}
+
+/*
+ * Look at ".lfsconfig" where Git LFS does: in the working tree, or else in
+ * the index, or else in HEAD. Leave a file with errors, such as one with
+ * conflict markers, to Git LFS.
+ */
+static int lfsconfig_is_supported(struct repository *r)
+{
+	const char *work_tree = repo_get_work_tree(r);
+	const struct config_options opts = {
+		.error_action = CONFIG_ERROR_SILENT,
+	};
+	struct object_id oid;
+	int unsupported = 0, ret = 0;
+	char *path;
+
+	if (!work_tree || !r->index || !r->index->initialized)
+		return 0;
+
+	path = xstrfmt("%s/.lfsconfig", work_tree);
+	if (file_exists(path))
+		ret = git_config_from_file_with_options(
+			find_unsupported_in_lfsconfig, path, &unsupported,
+			CONFIG_SCOPE_UNKNOWN, &opts);
+	else if (!repo_get_oid(r, ":.lfsconfig", &oid) ||
+		 !repo_get_oid(r, "HEAD:.lfsconfig", &oid))
+		ret = git_config_from_blob_oid(
+			find_unsupported_in_lfsconfig, ".lfsconfig", r, &oid,
+			&unsupported, CONFIG_SCOPE_UNKNOWN);
+	free(path);
+
+	return !ret && !unsupported;
+}
+
+/*
+ * Git LFS sets up a repository, including the hook that uploads objects, the
+ * first time it runs there. Leave that to it.
+ */
+static int lfs_is_set_up(struct repository *r)
+{
+	const char *value;
+
+	return !repo_config_get_string_tmp(r, "lfs.repositoryformatversion",
+					   &value) &&
+	       !strcmp(value, "0") &&
+	       (!repo_config_get_string_tmp(r, "hook.lfs-pre-push.command",
+					    &value) ||
+		find_hook(r, "pre-push"));
+}
+
+static char *find_store(struct repository *r)
+{
+	const char *storage;
+	int unsupported = 0;
+
+	if (!r->gitdir || !lfs_is_set_up(r))
+		return NULL;
+
+	repo_config(r, find_unsupported_setting, &unsupported);
+	if (unsupported || !lfsconfig_is_supported(r))
+		return NULL;
+
+	if (repo_config_get_string_tmp(r, "lfs.storage", &storage) || !*storage)
+		storage = "lfs";
+	if (!is_absolute_path(storage))
+		return xstrfmt("%s/%s", repo_get_common_dir(r), storage);
+#ifdef GIT_WINDOWS_NATIVE
+	/* Git LFS takes paths without a drive or a root as relative. */
+	if (!has_dos_drive_prefix(storage) || !is_dir_sep(storage[2]))
+		return NULL;
+#endif
+	return xstrdup(storage);
+}
+
+static const char *get_store(struct repository *r)
+{
+	static struct repository *store_repo;
+	static char *store;
+
+	if (store_repo != r) {
+		free(store);
+		store = find_store(r);
+		store_repo = r;
+	}
+	return store;
+}
+
+static void object_path(struct strbuf *path, const char *store,
+			const char *hex)
+{
+	strbuf_reset(path);
+	strbuf_addf(path, "%s/objects/%.2s/%.2s/%.64s", store, hex, hex + 2,
+		    hex);
+}
+
+/* Only accept pointers exactly as Git LFS writes them. */
+static int parse_pointer(const char *src, size_t len, const char **hex,
+			 size_t *size)
+{
+	struct strbuf canonical = STRBUF_INIT;
+	unsigned char hash[GIT_SHA256_RAWSZ];
+	const char *p = src;
+	uintmax_t value = 0;
+	int ret;
+
+	if (len >= POINTER_MAX_LEN ||
+	    !skip_prefix_mem(p, len, POINTER_START, &p, &len) ||
+	    len <= GIT_SHA256_HEXSZ || hex_to_bytes(hash, p, sizeof(hash)))
+		return 0;
+	*hex = p;
+	p += GIT_SHA256_HEXSZ;
+	len -= GIT_SHA256_HEXSZ;
+
+	if (!skip_prefix_mem(p, len, POINTER_SIZE, &p, &len))
+		return 0;
+	for (; len && isdigit(*p); p++, len--) {
+		if (value >= maximum_signed_value_of_type(intmax_t) / 10)
+			return 0;
+		value = value * 10 + *p - '0';
+	}
+	if (!value || value > maximum_signed_value_of_type(ssize_t))
+		return 0;
+	*size = value;
+
+	strbuf_addf(&canonical, POINTER_START "%s" POINTER_SIZE "%"PRIuMAX"\n",
+		    hash_to_hex_algop(hash, &hash_algos[GIT_HASH_SHA256]),
+		    value);
+	ret = len == 1 && canonical.len == (size_t)(p + len - src) &&
+	      !memcmp(canonical.buf, src, canonical.len);
+	strbuf_release(&canonical);
+	return ret;
+}
+
+/* Get where in the store the object is whose pointer is in "src". */
+static int find_object(struct repository *r, const char *src, size_t len,
+		       struct strbuf *path, size_t *size)
+{
+	const char *hex, *store, *skip = getenv("GIT_LFS_SKIP_SMUDGE");
+
+	if ((skip && *skip) || !parse_pointer(src, len, &hex, size) ||
+	    !(store = get_store(r)))
+		return 0;
+
+	object_path(path, store, hex);
+	return 1;
+}
+
+int lfs_store_smudge(struct repository *r, const char *src, size_t len,
+		     struct strbuf *dst)
+{
+	struct strbuf path = STRBUF_INIT, content = STRBUF_INIT;
+	struct stat st;
+	size_t size;
+	int fd, ret = 0;
+
+	if (!find_object(r, src, len, &path, &size))
+		return 0;
+
+	fd = open(path.buf, O_RDONLY);
+	if (fd < 0)
+		goto done;
+	if (!fstat(fd, &st) && S_ISREG(st.st_mode) &&
+	    (uintmax_t)st.st_size == size) {
+		strbuf_grow(&content, size);
+		if (read_in_full(fd, content.buf, size) == (ssize_t)size) {
+			strbuf_setlen(&content, size);
+			strbuf_swap(dst, &content);
+			ret = 1;
+		}
+	}
+	close(fd);
+
+done:
+	strbuf_release(&content);
+	strbuf_release(&path);
+	return ret;
+}
+
+/* Git LFS passes on pointers, and content that starts like one, unchanged. */
+static int may_be_pointer(const char *buf, size_t len)
+{
+	len = len < POINTER_MAX_LEN ? len : POINTER_MAX_LEN;
+	return memmem(buf, len, "git-lfs", 7) ||
+	       memmem(buf, len, "git-media", 9) ||
+	       memmem(buf, len, "hawser", 6);
+}
+
+static struct tempfile *create_object_file(struct repository *r,
+					   const char *store)
+{
+	char *template = xstrfmt("%s/tmp/git-XXXXXX", store);
+	struct tempfile *tmp = NULL;
+
+	if (!safe_create_leading_directories(r, template))
+		tmp = mks_tempfile_m(template, 0666);
+	free(template);
+	return tmp;
+}
+
+/* Returns 1 if the object is in the store, with the right size, at the end. */
+static int store_object(struct repository *r, const char *store,
+			struct tempfile **tmp, const char *buf, size_t len,
+			const char *hex, uintmax_t size)
+{
+	struct strbuf path = STRBUF_INIT;
+	struct stat st;
+	int ret = 0;
+
+	object_path(&path, store, hex);
+	if (!stat(path.buf, &st)) {
+		ret = S_ISREG(st.st_mode) && (uintmax_t)st.st_size == size;
+		goto done;
+	}
+
+	if (!*tmp) {
+		*tmp = create_object_file(r, store);
+		if (!*tmp || write_in_full((*tmp)->fd, buf, len) < 0)
+			goto done;
+	}
+	ret = !close_tempfile_gently(*tmp) &&
+	      !safe_create_leading_directories(r, path.buf) &&
+	      !rename_tempfile(tmp, path.buf) &&
+	      !adjust_shared_perm(r, path.buf);
+
+done:
+	delete_tempfile(tmp);
+	strbuf_release(&path);
+	return ret;
+}
+
+int lfs_store_clean(struct repository *r, const char *src, size_t len, int fd,
+		    struct strbuf *dst)
+{
+	const char *hex, *store = get_store(r);
+	unsigned char hash[GIT_MAX_RAWSZ];
+	struct tempfile *tmp = NULL;
+	struct content_hash content_hash;
+	char *buf = NULL;
+	uintmax_t size = 0;
+	struct stat st;
+	ssize_t n;
+	int hashing = 1, ret = 0;
+
+	if (!store)
+		return 0;
+
+	if (fd >= 0) {
+		/* If Git LFS has to do it after all, it reads "fd" again. */
+		if (fstat(fd, &st) || !S_ISREG(st.st_mode))
+			return 0;
+		buf = xmalloc(CLEAN_CHUNK_LEN);
+	}
+	content_hash_init(&content_hash,
+			  fd >= 0 ? (uintmax_t)st.st_size : len);
+
+	/*
+	 * Most files fit in one chunk. They only need a temporary file if
+	 * the store does not have them yet.
+	 */
+	do {
+		if (fd >= 0) {
+			n = read_in_full(fd, buf, CLEAN_CHUNK_LEN);
+			src = buf;
+		} else {
+			n = len - size < CLEAN_CHUNK_LEN ? len - size :
+							   CLEAN_CHUNK_LEN;
+			src += size ? CLEAN_CHUNK_LEN : 0;
+		}
+		if (n < 0 || (!size && (!n || may_be_pointer(src, n))))
+			goto done;
+
+		content_hash_update(&content_hash, src, n);
+		if (!tmp && n == CLEAN_CHUNK_LEN) {
+			tmp = create_object_file(r, store);
+			if (!tmp)
+				goto done;
+		}
+		if (tmp && write_in_full(tmp->fd, src, n) < 0)
+			goto done;
+		size += n;
+	} while (n == CLEAN_CHUNK_LEN);
+
+	content_hash_end(&content_hash, hash);
+	hashing = 0;
+	hex = hash_to_hex_algop(hash, &hash_algos[GIT_HASH_SHA256]);
+	ret = store_object(r, store, &tmp, src, n, hex, size);
+	if (ret) {
+		strbuf_reset(dst);
+		strbuf_addf(dst, POINTER_START "%s" POINTER_SIZE "%"PRIuMAX"\n",
+			    hex, size);
+	}
+
+done:
+	if (hashing)
+		content_hash_end(&content_hash, NULL);
+	if (!ret) {
+		delete_tempfile(&tmp);
+		if (fd >= 0 && lseek(fd, 0, SEEK_SET) < 0)
+			die_errno(_("unable to rewind file for the filter"));
+	}
+	free(buf);
+	return ret;
+}

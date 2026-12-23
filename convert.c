@@ -8,6 +8,7 @@
 #include "copy.h"
 #include "gettext.h"
 #include "hex.h"
+#include "lfs-store.h"
 #include "object-file.h"
 #include "attr.h"
 #include "run-command.h"
@@ -17,6 +18,7 @@
 #include "pkt-line.h"
 #include "sub-process.h"
 #include "trace.h"
+#include "trace2.h"
 #include "utf8.h"
 #include "merge-ll.h"
 
@@ -746,6 +748,8 @@ static int apply_single_file_filter(const char *path, const char *src, size_t le
 #define CAP_SMUDGE   (1u<<1)
 #define CAP_DELAY    (1u<<2)
 
+#define LFS_FILTER_PROCESS "git-lfs filter-process"
+
 struct cmd2process {
 	struct subprocess_entry subprocess; /* must be the first member! */
 	unsigned int supported_capabilities;
@@ -991,7 +995,30 @@ static struct convert_driver {
 	char *clean;
 	char *process;
 	int required;
+	int use_lfs_store;
 } *user_convert, **user_convert_tail;
+
+static int apply_lfs_store(const char *path, const char *src, size_t len,
+			   int fd, struct strbuf *dst,
+			   const unsigned int wanted_capability)
+{
+	int clean = wanted_capability & CAP_CLEAN;
+
+	if (!(clean ? lfs_store_clean(the_repository, src, len, fd, dst) :
+		      lfs_store_smudge(the_repository, src, len, dst)))
+		return 0;
+
+	trace2_data_string("convert", the_repository,
+			   clean ? "lfs-store/clean" : "lfs-store/smudge",
+			   path);
+	return 1;
+}
+
+static int can_use_lfs_store(const struct convert_driver *drv)
+{
+	return drv->use_lfs_store && drv->process &&
+	       !strcmp(drv->process, LFS_FILTER_PROCESS);
+}
 
 static int apply_filter(const char *path, const char *src, size_t len,
 			int fd, struct strbuf *dst, struct convert_driver *drv,
@@ -1005,6 +1032,10 @@ static int apply_filter(const char *path, const char *src, size_t len,
 		return 0;
 
 	if (!dst)
+		return 1;
+
+	if (can_use_lfs_store(drv) &&
+	    apply_lfs_store(path, src, len, fd, dst, wanted_capability))
 		return 1;
 
 	if ((wanted_capability & CAP_CLEAN) && !drv->process && drv->clean)
@@ -1071,6 +1102,11 @@ static int read_convert_config(const char *var, const char *value,
 
 	if (!strcmp("required", key)) {
 		drv->required = git_config_bool(var, value);
+		return 0;
+	}
+
+	if (!strcmp("uselfsstore", key)) {
+		drv->use_lfs_store = git_config_bool(var, value);
 		return 0;
 	}
 

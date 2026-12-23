@@ -7,3 +7,14 @@ filter.<driver>.smudge::
 	The command which is used to convert the content of a blob
 	object to a worktree file upon checkout.  See
 	linkgit:gitattributes[5] for details.
+
+filter.<driver>.useLfsStore::
+	If true and `filter.<driver>.process` is exactly `git-lfs
+	filter-process`, convert files whose content is in the local object
+	store of Git LFS, or can be added to it, without starting Git LFS.
+	Git still starts it when an object has to be downloaded, in a
+	repository it has not set up yet, for commands that do not read the
+	index, and when `GIT_LFS_SKIP_SMUDGE`, `lfs.fetchInclude`,
+	`lfs.fetchExclude` or a Git LFS extension is set. Files that Git
+	converts itself do not appear in the file that `GIT_LFS_PROGRESS`
+	names. Defaults to false.

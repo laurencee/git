@@ -1,0 +1,167 @@
+#!/bin/sh
+
+test_description='handling of local Git LFS objects without Git LFS'
+
+. ./test-lib.sh
+
+# pointer <file>: print the pointer for the content of the file
+pointer () {
+	printf "version https://git-lfs.github.com/spec/v1\n" &&
+	printf "oid sha256:%s\n" "$(test-tool sha256 <"$1")" &&
+	printf "size %s\n" "$(test_file_size "$1")"
+}
+
+# object <file>: print the path of the object for the content of the file
+object () {
+	oid=$(test-tool sha256 <"$1") &&
+	echo ".git/lfs/objects/$(echo $oid | cut -c1-2)/$(echo $oid | cut -c3-4)/$oid"
+}
+
+# The stand-in for Git LFS only leaves a mark and fails, so a command that
+# needs the filter fails too.
+expect_filter_needed () {
+	rm -f lfs-started &&
+	test_must_fail "$@" &&
+	test_path_is_file lfs-started
+}
+
+expect_filter_unneeded () {
+	rm -f lfs-started &&
+	"$@" &&
+	test_path_is_missing lfs-started
+}
+
+test_expect_success 'setup' '
+	mkdir bin &&
+	write_script bin/git-lfs <<-EOF &&
+	printf "%s" "\$GIT_LFS_REPO_INFO" >"$(pwd)/lfs-started"
+	exit 1
+	EOF
+	PATH="$PWD/bin:$PATH" &&
+	export PATH &&
+	git config filter.lfs.process "git-lfs filter-process" &&
+	git config filter.lfs.required true &&
+	git config filter.lfs.useLfsStore true &&
+	git config lfs.repositoryFormatVersion 0 &&
+	git config hook.lfs-pre-push.command "git-lfs pre-push" &&
+	git config hook.lfs-pre-push.event pre-push &&
+	echo "*.bin filter=lfs -text" >.gitattributes &&
+	git add .gitattributes &&
+	test_commit base &&
+	printf "one\r\ntwo\n" >small.bin &&
+	test-tool genrandom large 2100000 >large.bin
+'
+
+test_expect_success 'add stores objects and writes pointers' '
+	for f in small large
+	do
+		pointer $f.bin >$f.pointer &&
+		expect_filter_unneeded git add $f.bin &&
+		git cat-file blob :$f.bin >actual &&
+		test_cmp $f.pointer actual &&
+		test_cmp_bin $f.bin "$(object $f.bin)" || return 1
+	done &&
+	test_dir_is_empty .git/lfs/tmp
+'
+
+test_expect_success 'add uses an object the store already has' '
+	cp small.bin same.bin &&
+	expect_filter_unneeded git add same.bin &&
+	git cat-file blob :same.bin >actual &&
+	test_cmp small.pointer actual
+'
+
+test_expect_success 'checkout reads objects from the store' '
+	git commit -m objects &&
+	for f in small large
+	do
+		mv $f.bin $f.orig &&
+		expect_filter_unneeded git checkout -- $f.bin &&
+		test_cmp_bin $f.orig $f.bin || return 1
+	done
+'
+
+test_expect_success 'lfs.storage moves the store' '
+	echo moved >moved.bin &&
+	expect_filter_unneeded git -c lfs.storage=other add moved.bin &&
+	path=$(object moved.bin) &&
+	test_path_is_missing "$path" &&
+	test_path_is_file ".git/other/${path#.git/lfs/}" &&
+	expect_filter_unneeded git -c lfs.storage="$(pwd)/abs" add --renormalize moved.bin &&
+	test_path_is_file "abs/${path#.git/lfs/}" &&
+	git rm -f --cached moved.bin
+'
+
+test_expect_success 'checkout needs Git LFS for objects not in the store' '
+	object=$(object small.bin) &&
+	rm small.bin &&
+	mv "$object" saved &&
+	expect_filter_needed git checkout -- small.bin &&
+	echo truncated >"$object" &&
+	expect_filter_needed git checkout -- small.bin &&
+	mv saved "$object" &&
+	expect_filter_unneeded git checkout -- small.bin
+'
+
+test_expect_success 'add needs Git LFS for pointers and empty files' '
+	cp small.pointer pointer.bin &&
+	expect_filter_needed git add pointer.bin &&
+	>empty.bin &&
+	expect_filter_needed git add empty.bin
+'
+
+test_expect_success 'settings only Git LFS understands' '
+	rm small.bin &&
+	expect_filter_needed env GIT_LFS_SKIP_SMUDGE=1 \
+		git checkout -- small.bin &&
+	expect_filter_needed git -c lfs.fetchExclude=x checkout -- small.bin &&
+	expect_filter_needed git -c lfs.extension.x.clean=cat \
+		checkout -- small.bin &&
+	expect_filter_needed \
+		git -c filter.lfs.process="git-lfs filter-process --skip" \
+		checkout -- small.bin &&
+	expect_filter_needed git -c filter.lfs.useLfsStore=false \
+		checkout -- small.bin
+'
+
+test_expect_success '.lfsconfig in the working tree, the index and HEAD' '
+	test_when_finished "git reset --soft objects && git reset --hard" &&
+	git tag objects &&
+
+	# Git LFS decides what conflict markers and includes mean.
+	for content in "<<<<<<< HEAD" "[include]path=other"
+	do
+		echo "$content" >.lfsconfig &&
+		rm -f small.bin &&
+		expect_filter_needed git checkout -- small.bin || return 1
+	done &&
+	rm .lfsconfig &&
+
+	git config -f .lfsconfig lfs.url https://example.com/ &&
+	expect_filter_unneeded git checkout -- small.bin &&
+	git config -f .lfsconfig lfs.fetchExclude x &&
+	rm small.bin &&
+	expect_filter_needed git checkout -- small.bin &&
+	git add .lfsconfig &&
+	rm .lfsconfig &&
+	expect_filter_needed git checkout -- small.bin &&
+	git commit -m lfsconfig &&
+	git rm --cached .lfsconfig &&
+	expect_filter_needed git checkout -- small.bin
+'
+
+test_expect_success 'a repository Git LFS has not set up' '
+	rm -f small.bin &&
+	expect_filter_needed git -c lfs.repositoryFormatVersion=1 \
+		checkout -- small.bin &&
+	test_unconfig hook.lfs-pre-push.command &&
+	test_unconfig hook.lfs-pre-push.event &&
+	expect_filter_needed git checkout -- small.bin &&
+	test_hook pre-push <<-\EOF &&
+	exit 0
+	EOF
+	expect_filter_unneeded git checkout -- small.bin
+'
+
+
+test_done

@@ -1,0 +1,28 @@
+#ifndef LFS_STORE_H
+#define LFS_STORE_H
+
+struct repository;
+struct strbuf;
+
+/*
+ * Convert content the way "git lfs filter-process" would, without starting
+ * it, using the local object store of Git LFS in the repository.
+ *
+ * Both functions return 1 after putting the result in "dst", or 0 if Git LFS
+ * itself is needed, for example to download an object or because of a
+ * setting only it understands.
+ */
+
+/*
+ * Store the content of "fd", or of "src" if "fd" is negative, and produce
+ * its pointer. If it returns 0, "fd" is back at the start of the file.
+ */
+int lfs_store_clean(struct repository *r, const char *src, size_t len, int fd,
+		    struct strbuf *dst);
+
+/* Produce the content the pointer in "src" refers to. */
+int lfs_store_smudge(struct repository *r, const char *src, size_t len,
+		     struct strbuf *dst);
+
+
+#endif

@@ -397,6 +397,7 @@ libgit_sources = [
   'json-writer.c',
   'kwset.c',
   'levenshtein.c',
+  'lfs-store.c',
   'line-log.c',
   'line-range.c',
   'linear-assignment.c',
