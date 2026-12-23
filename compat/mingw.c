@@ -2793,7 +2793,16 @@ int mingw_execvp(const char *cmd, char *const *argv)
 
 int mingw_kill(pid_t pid, int sig)
 {
-	if (pid > 0 && sig == SIGTERM) {
+	if (pid > 0 && sig == SIGKILL) {
+		HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
+		int ret = h && TerminateProcess(h, 128 + sig) ? 0 : -1;
+
+		if (ret)
+			errno = err_win_to_posix(GetLastError());
+		if (h)
+			CloseHandle(h);
+		return ret;
+	} else if (pid > 0 && sig == SIGTERM) {
 		HANDLE h = OpenProcess(PROCESS_CREATE_THREAD |
 				       PROCESS_QUERY_INFORMATION |
 				       PROCESS_VM_OPERATION | PROCESS_VM_WRITE |

@@ -40,6 +40,9 @@ struct child_to_clean {
 static struct child_to_clean *children_to_clean;
 static int installed_child_cleanup_handler;
 
+/* Its pid is 0 if there is none. */
+static struct child_process early_command = CHILD_PROCESS_INIT;
+
 static void cleanup_children(int sig, int in_signal)
 {
 	struct child_to_clean *children_to_wait_for = NULL;
@@ -59,7 +62,8 @@ static void cleanup_children(int sig, int in_signal)
 			}
 		}
 
-		kill(p->pid, sig);
+		/* An unused early command only waits for input. */
+		kill(p->pid, p->process == &early_command ? SIGKILL : sig);
 
 		if (p->process && p->process->wait_after_clean) {
 			p->next = children_to_wait_for;
@@ -789,9 +793,6 @@ int pipe_with_size(int fd[2], unsigned int size MAYBE_UNUSED)
 #endif
 	return pipe(fd);
 }
-
-/* Its pid is 0 if there is none. */
-static struct child_process early_command = CHILD_PROCESS_INIT;
 
 static int strvec_equal(const struct strvec *a, const struct strvec *b)
 {
