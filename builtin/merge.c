@@ -353,6 +353,10 @@ static int save_state(struct object_id *stash)
 		repo_update_index_if_able(the_repository, &lock_file);
 	rollback_lock_file(&lock_file);
 
+	if (!has_uncommitted_changes(the_repository, 1) &&
+	    !has_unstaged_changes(the_repository, 1))
+		return -1;
+
 	strvec_pushl(&cp.args, "stash", "create", NULL);
 	cp.out = -1;
 	cp.git_cmd = 1;

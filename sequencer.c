@@ -5354,16 +5354,21 @@ cleanup_head_ref:
 		flush_rewritten_pending();
 		if (!stat(rebase_path_rewritten_list(), &st) &&
 				st.st_size > 0) {
-			struct child_process child = CHILD_PROCESS_INIT;
 			struct run_hooks_opt hook_opt = RUN_HOOKS_OPT_INIT;
 
-			child.in = open(rebase_path_rewritten_list(), O_RDONLY);
-			child.git_cmd = 1;
-			strvec_push(&child.args, "notes");
-			strvec_push(&child.args, "copy");
-			strvec_push(&child.args, "--for-rewrite=rebase");
-			/* we don't care if this copying failed */
-			run_command(&child);
+			/* Without a ref to rewrite there is nothing to copy. */
+			if (getenv(GIT_NOTES_REWRITE_REF_ENVIRONMENT) ||
+			    !repo_config_get(r, "notes.rewriteref")) {
+				struct child_process child = CHILD_PROCESS_INIT;
+
+				child.in = open(rebase_path_rewritten_list(), O_RDONLY);
+				child.git_cmd = 1;
+				strvec_push(&child.args, "notes");
+				strvec_push(&child.args, "copy");
+				strvec_push(&child.args, "--for-rewrite=rebase");
+				/* we don't care if this copying failed */
+				run_command(&child);
+			}
 
 			hook_opt.path_to_stdin = rebase_path_rewritten_list();
 			strvec_push(&hook_opt.args, "rebase");
