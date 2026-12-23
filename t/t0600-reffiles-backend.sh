@@ -540,6 +540,19 @@ test_expect_success SYMLINKS,!MINGW,!WITH_BREAKING_CHANGES 'core.preferSymlinkRe
 	test "$(test_readlink .git/TEST_SYMREF_HEAD)" = refs/heads/new
 '
 
+test_expect_success 'symbolic refs are synced if configured' '
+	test_when_finished "rm -rf repo" &&
+	git init repo &&
+	for fsync in none reference
+	do
+		GIT_TRACE2_EVENT="$(pwd)/$fsync.txt" GIT_TEST_FSYNC=true \
+			git -C repo -c core.fsync=$fsync -c core.fsyncMethod=fsync \
+			symbolic-ref HEAD refs/heads/$fsync || return 1
+	done &&
+	test_grep ! hardware-flush none.txt &&
+	test_grep "\"name\":\"hardware-flush\",\"count\":1" reference.txt
+'
+
 test_expect_success 'deleting a root ref does not lock packed-refs' '
 	test_when_finished "rm -rf root-ref" &&
 	git init root-ref &&
