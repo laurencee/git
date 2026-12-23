@@ -44,13 +44,13 @@ static inline FARVOIDPROC get_proc_addr(struct proc_addr *proc)
 {
 	/* only do this once */
 	if (!proc->initialized) {
-		HANDLE hnd;
-		proc->initialized = 1;
-		hnd = LoadLibraryExA(proc->dll, NULL,
-				     LOAD_LIBRARY_SEARCH_SYSTEM32);
+		HANDLE hnd = LoadLibraryExA(proc->dll, NULL,
+					    LOAD_LIBRARY_SEARCH_SYSTEM32);
 		if (hnd)
 			proc->pfunction = (FARVOIDPROC)GetProcAddress(hnd,
 							proc->function);
+		/* Last, so that no other thread misses the function. */
+		proc->initialized = 1;
 	}
 	/* set ENOSYS if DLL or function was not found */
 	if (!proc->pfunction)

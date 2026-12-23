@@ -617,4 +617,46 @@ test_expect_success 'add stages objects only for batch fsync' '
 	)
 '
 
+test_expect_success 'add flushes new objects together' '
+	test_when_finished "rm -rf together" &&
+	git init together &&
+	(
+		cd together &&
+		git config core.fsyncObjectFiles true &&
+		git config core.fsyncMethod batch &&
+		for i in $(test_seq 70)
+		do
+			echo $i >$i || return 1
+		done &&
+		echo 1 >same &&
+
+		GIT_TEST_FSYNC=1 GIT_TRACE2_EVENT="$(pwd)/.git/trace" \
+			git add . &&
+		test_grep "\"name\":\"hardware-flush\",\"count\":2}" .git/trace &&
+		find .git/objects -type f >objects &&
+		test_line_count = 70 objects &&
+		test_grep ! tmp_obj objects &&
+		git fsck
+	)
+'
+
+test_expect_success 'failing add leaves no temporary objects' '
+	test_when_finished "rm -rf together" &&
+	git init together &&
+	(
+		cd together &&
+		git config core.fsyncObjectFiles true &&
+		git config core.fsyncMethod batch &&
+		git config filter.fail.clean false &&
+		git config filter.fail.required true &&
+		echo "z filter=fail" >.gitattributes &&
+		echo a >a &&
+		echo z >z &&
+
+		test_must_fail env GIT_TEST_FSYNC=1 git add . &&
+		find .git/objects -type f >objects &&
+		test_must_be_empty objects
+	)
+'
+
 test_done

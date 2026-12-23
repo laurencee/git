@@ -1357,6 +1357,9 @@ static int odb_transaction_files_commit(struct odb_transaction *base)
 			return error(_("unable to migrate temporary objects"));
 
 		transaction->objdir = NULL;
+	} else if (odb_source_loose_end_defer(
+			odb_source_files_downcast(base->source)->dirs->loose)) {
+		return -1;
 	}
 
 	if (have_packfile)
@@ -1592,9 +1595,9 @@ int odb_transaction_files_begin(struct odb_source *source,
 
 	/*
 	 * Stage objects in a temporary directory only where it is needed:
-	 * to quarantine incoming objects, and to batch fsync calls.
-	 * Migrating staged loose objects is slow on Windows, so other
-	 * transactions write objects directly.
+	 * to quarantine incoming objects, and to batch fsync calls with
+	 * core.fsync. Migrating staged loose objects is slow on Windows, so
+	 * other transactions write objects directly.
 	 */
 	if ((flags & ODB_TRANSACTION_RECEIVE) ||
 	    batch_fsync_enabled(FSYNC_COMPONENT_LOOSE_OBJECT)) {
@@ -1608,6 +1611,9 @@ int odb_transaction_files_begin(struct odb_source *source,
 			free(transaction);
 			return ret;
 		}
+	} else {
+		odb_source_loose_begin_defer(
+			odb_source_files_downcast(source)->dirs->loose);
 	}
 
 	*out = &transaction->base;

@@ -19,6 +19,18 @@
 #include "tempfile.h"
 #include "write-or-die.h"
 
+/* Each of these keeps a file open. */
+#define MAX_PENDING_OBJECTS 64
+
+/* These mostly wait for the disk. */
+#define MAX_FLUSH_THREADS 8
+
+struct pending_loose_object {
+	struct object_id oid;
+	struct tempfile *temp;
+	int written;
+};
+
 static int append_loose_object(const struct object_id *oid,
 			       const char *path UNUSED,
 			       void *data)
@@ -269,6 +281,21 @@ out:
 	return ret;
 }
 
+/* Like odb_loose_path(), but finds an object that has a temporary name, too. */
+static const char *current_loose_path(struct odb_source_loose *loose,
+				      struct strbuf *buf,
+				      const struct object_id *oid)
+{
+	for (size_t i = 0; i < loose->pending_nr; i++) {
+		if (!oideq(&loose->pending[i].oid, oid))
+			continue;
+		strbuf_reset(buf);
+		strbuf_addstr(buf, get_tempfile_path(loose->pending[i].temp));
+		return buf->buf;
+	}
+	return odb_loose_path(loose, buf, oid);
+}
+
 static enum odb_read_status odb_source_loose_read_object_info(struct odb_source *source,
 							      const struct object_id *oid,
 							      struct object_info *oi,
@@ -277,7 +304,7 @@ static enum odb_read_status odb_source_loose_read_object_info(struct odb_source 
 {
 	struct odb_source_loose *loose = odb_source_loose_downcast(source);
 	static struct strbuf buf = STRBUF_INIT;
-	odb_loose_path(loose, &buf, oid);
+	current_loose_path(loose, &buf, oid);
 	return read_object_info_from_path(loose, buf.buf, oid, oi, flags, errmsg);
 }
 
@@ -295,7 +322,7 @@ static int open_loose_object(struct odb_source_loose *loose,
 	static struct strbuf buf = STRBUF_INIT;
 	int fd;
 
-	*path = odb_loose_path(loose, &buf, oid);
+	*path = current_loose_path(loose, &buf, oid);
 	fd = git_open(*path);
 	if (fd >= 0)
 		return fd;
@@ -634,7 +661,7 @@ static int odb_source_loose_freshen_object(struct odb_source *source,
 {
 	struct odb_source_loose *loose = odb_source_loose_downcast(source);
 	static struct strbuf path = STRBUF_INIT;
-	odb_loose_path(loose, &path, oid);
+	current_loose_path(loose, &path, oid);
 	return !!check_and_freshen_file(path.buf, 1, mtime);
 }
 
@@ -656,6 +683,127 @@ static void close_loose_object(struct odb_source_loose *loose,
 out:
 	if (close(fd) != 0)
 		die_errno(_("error when closing loose object file"));
+}
+
+struct flush_work {
+	struct pending_loose_object *objects;
+	size_t nr, next;
+	pthread_mutex_t mutex;
+};
+
+static void *write_out_objects(void *data)
+{
+	struct flush_work *work = data;
+
+	for (;;) {
+		struct pending_loose_object *object = NULL;
+
+		pthread_mutex_lock(&work->mutex);
+		if (work->next < work->nr)
+			object = &work->objects[work->next++];
+		pthread_mutex_unlock(&work->mutex);
+
+		if (!object)
+			return NULL;
+		object->written = !fsync_writeout_only(
+					get_tempfile_fd(object->temp));
+	}
+}
+
+/*
+ * Flush the data of all pending objects to the disk at once, which takes much
+ * less time than one after the other, and then give them their final names.
+ */
+static int flush_pending_objects(struct odb_source_loose *loose)
+{
+	struct flush_work work = {
+		.objects = loose->pending,
+		.nr = loose->pending_nr,
+	};
+	pthread_t threads[MAX_FLUSH_THREADS];
+	struct strbuf path = STRBUF_INIT;
+	size_t threads_nr = 0;
+	int ret = 0;
+
+	if (HAVE_THREADS && work.nr > 1) {
+		size_t max = work.nr - 1 < MAX_FLUSH_THREADS ?
+			work.nr - 1 : MAX_FLUSH_THREADS;
+
+		pthread_mutex_init(&work.mutex, NULL);
+		while (threads_nr < max &&
+		       !pthread_create(&threads[threads_nr], NULL,
+				       write_out_objects, &work))
+			threads_nr++;
+		write_out_objects(&work);
+		for (size_t i = 0; i < threads_nr; i++)
+			pthread_join(threads[i], NULL);
+		pthread_mutex_destroy(&work.mutex);
+	}
+
+	/* The first full flush also covers what is only written out. */
+	for (size_t i = 0; i < work.nr; i++) {
+		struct tempfile *temp = work.objects[i].temp;
+
+		if (!i || !work.objects[i].written)
+			fsync_or_die(get_tempfile_fd(temp),
+				     get_tempfile_path(temp));
+	}
+
+	for (size_t i = 0; i < work.nr; i++) {
+		struct pending_loose_object *object = &work.objects[i];
+
+		if (close_tempfile_gently(object->temp))
+			die_errno(_("error when closing loose object file"));
+		odb_loose_path(loose, &path, &object->oid);
+		if (finalize_object_file_flags(loose->base.odb->repo,
+					       get_tempfile_path(object->temp),
+					       path.buf,
+					       FOF_SKIP_COLLISION_CHECK) < 0)
+			ret = -1;
+		delete_tempfile(&object->temp);
+	}
+
+	loose->pending_nr = 0;
+	strbuf_release(&path);
+	return ret;
+}
+
+void odb_source_loose_begin_defer(struct odb_source_loose *loose)
+{
+	loose->defer_flush = fsync_enabled() && fsync_object_files > 0 &&
+		fsync_method == FSYNC_METHOD_BATCH &&
+		!loose->will_destroy &&
+		!loose->base.odb->repo->compat_hash_algo;
+}
+
+int odb_source_loose_end_defer(struct odb_source_loose *loose)
+{
+	int ret = loose->pending_nr ? flush_pending_objects(loose) : 0;
+
+	FREE_AND_NULL(loose->pending);
+	loose->defer_flush = 0;
+	return ret;
+}
+
+static int add_pending_object(struct odb_source_loose *loose,
+			      const struct object_id *oid,
+			      int fd, const char *filename)
+{
+	struct pending_loose_object *object;
+
+	if (!loose->pending)
+		CALLOC_ARRAY(loose->pending, MAX_PENDING_OBJECTS);
+
+	object = &loose->pending[loose->pending_nr++];
+	oidcpy(&object->oid, oid);
+	object->temp = register_tempfile(filename);
+	object->temp->fd = fd;
+	object->written = 0;
+	loose_cache_mark_seen(loose, oid);
+
+	if (loose->pending_nr == MAX_PENDING_OBJECTS)
+		return flush_pending_objects(loose);
+	return 0;
 }
 
 /* Size of directory component, including the ending '/' */
@@ -852,6 +1000,9 @@ static int write_loose_object(struct odb_source_loose *loose,
 	if (!oideq(oid, &parano_oid))
 		die(_("confused by unstable object source data for %s"),
 		    oid_to_hex(oid));
+
+	if (loose->defer_flush && !mtime)
+		return add_pending_object(loose, oid, fd, tmp_file.buf);
 
 	close_loose_object(loose, fd, tmp_file.buf);
 

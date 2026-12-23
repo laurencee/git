@@ -56,6 +56,8 @@ enum fsync_component {
 /* IO helper functions */
 void fsync_or_die(int fd, const char *);
 int fsync_enabled(void);
+/* Hands the data to the disk, which can still lose it with a power failure. */
+int fsync_writeout_only(int fd);
 int fsync_component(enum fsync_component component, int fd);
 void fsync_component_or_die(enum fsync_component component, int fd, const char *msg);
 

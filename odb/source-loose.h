@@ -29,9 +29,26 @@ struct odb_source_loose {
 	/* Map between object IDs for loose objects. */
 	struct loose_object_map *map;
 
+	/*
+	 * New objects that still have temporary names, so that a single
+	 * hardware flush can make all of them durable before they get their
+	 * final names. Only used while "defer_flush" is set.
+	 */
+	struct pending_loose_object *pending;
+	size_t pending_nr;
+	int defer_flush;
+
 	/* Whether this is a source that will never be committed to disk. */
 	int will_destroy;
 };
+
+/*
+ * Defer the flushes of new objects until odb_source_loose_end_defer(), where
+ * the configuration allows that. Until then, new objects are only visible to
+ * this process.
+ */
+void odb_source_loose_begin_defer(struct odb_source_loose *loose);
+int odb_source_loose_end_defer(struct odb_source_loose *loose);
 
 struct odb_source_loose *odb_source_loose_new(struct object_database *odb,
 					      const char *path);

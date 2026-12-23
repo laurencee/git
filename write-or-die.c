@@ -76,6 +76,13 @@ static int maybe_fsync(int fd, int writeout_only)
 	return git_fsync(fd, FSYNC_HARDWARE_FLUSH);
 }
 
+int fsync_writeout_only(int fd)
+{
+	if (!fsync_enabled())
+		return 0;
+	return git_fsync(fd, FSYNC_WRITEOUT_ONLY);
+}
+
 void fsync_or_die(int fd, const char *msg)
 {
 	if (maybe_fsync(fd, 0) < 0)
