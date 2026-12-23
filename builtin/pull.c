@@ -33,6 +33,8 @@
 #include "wt-status.h"
 #include "commit-reach.h"
 #include "sequencer.h"
+#include "shallow.h"
+#include "promisor-remote.h"
 
 /**
  * Parses the value of --rebase. If value is a false value, returns
@@ -383,6 +385,20 @@ static void parse_repo_refspecs(int argc, const char **argv, const char **repo,
 	*refspecs = argv;
 }
 
+/*
+ * Whether the fetch can run in this process. This leaves out the cases where
+ * the fetch would run further commands anyway, or change which parents a commit
+ * has while this process may already have read it.
+ */
+static bool can_fetch_in_process(void)
+{
+	return !opt_all && !opt_upload_pack && !opt_depth && !opt_unshallow &&
+		!opt_update_shallow && !opt_dry_run && !opt_fetch.nr &&
+		!file_exists(GITMODULES_FILE) &&
+		!is_repository_shallow(the_repository) &&
+		!repo_has_promisor_remote(the_repository);
+}
+
 /**
  * Runs git-fetch, returning its exit status. `repo` and `refspecs` are the
  * repository and refspecs to fetch, or NULL if they are not provided.
@@ -455,6 +471,22 @@ static int run_fetch(const char *repo, const char **refspecs)
 		strvec_pushv(&cmd.args, refspecs);
 	} else if (*refspecs)
 		BUG("refspecs without repo?");
+
+	if (can_fetch_in_process()) {
+		const char **argv;
+		int ret;
+
+		setenv(GIT_PREFIX_ENVIRONMENT, "", 1);
+
+		/* parse_options() moves the pointers around. */
+		DUP_ARRAY(argv, cmd.args.v, cmd.args.nr + 1);
+		ret = cmd_fetch(cmd.args.nr, argv, NULL, the_repository);
+		free(argv);
+		child_process_clear(&cmd);
+		clear_object_flags(the_repository, (1u << FLAG_BITS) - 1);
+		return ret;
+	}
+
 	cmd.git_cmd = 1;
 	cmd.odb_to_close = the_repository->objects;
 	return run_command(&cmd);
