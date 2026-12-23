@@ -180,6 +180,7 @@ char *mingw_locate_in_PATH(const char *cmd);
  */
 
 int pipe(int filedes[2]);
+int mingw_pipe(int filedes[2], unsigned int size);
 unsigned int sleep (unsigned int seconds);
 int mkstemp(char *template);
 int gettimeofday(struct timeval *tv, void *tz);

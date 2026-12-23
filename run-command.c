@@ -777,6 +777,15 @@ static void trace_run_command(const struct child_process *cp)
 	strbuf_release(&buf);
 }
 
+int pipe_with_size(int fd[2], unsigned int size MAYBE_UNUSED)
+{
+#ifdef GIT_WINDOWS_NATIVE
+	if (size)
+		return mingw_pipe(fd, size);
+#endif
+	return pipe(fd);
+}
+
 int start_command(struct child_process *cmd)
 {
 	int need_in, need_out, need_err;
@@ -805,7 +814,7 @@ int start_command(struct child_process *cmd)
 		&& !cmd->stdout_to_stderr
 		&& cmd->out < 0;
 	if (need_out) {
-		if (pipe(fdout) < 0) {
+		if (pipe_with_size(fdout, cmd->out_pipe_size) < 0) {
 			failed_errno = errno;
 			if (need_in)
 				close_pair(fdin);

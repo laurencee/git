@@ -1084,6 +1084,8 @@ out:
 	return ret;
 }
 
+#define PACK_PIPE_SIZE (1024 * 1024)
+
 struct odb_pack_generator_files {
 	struct odb_pack_generator base;
 	struct child_process cp;
@@ -1189,6 +1191,7 @@ static int odb_source_files_generate_pack(struct odb_source *source UNUSED,
 	cp->out = opts->pack_fd;
 	cp->err = opts->progress_fd;
 	cp->clean_on_exit = 1;
+	cp->out_pipe_size = PACK_PIPE_SIZE;
 
 	if (start_command(cp)) {
 		free(generator);

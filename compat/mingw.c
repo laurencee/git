@@ -1869,10 +1869,15 @@ int gettimeofday(struct timeval *tv, void *tz UNUSED)
 
 int pipe(int filedes[2])
 {
+	return mingw_pipe(filedes, 8192);
+}
+
+int mingw_pipe(int filedes[2], unsigned int size)
+{
 	HANDLE h[2];
 
 	/* this creates non-inheritable handles */
-	if (!CreatePipe(&h[0], &h[1], NULL, 8192)) {
+	if (!CreatePipe(&h[0], &h[1], NULL, size)) {
 		errno = err_win_to_posix(GetLastError());
 		return -1;
 	}

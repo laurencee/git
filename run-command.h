@@ -111,6 +111,12 @@ struct child_process {
 	 */
 	const char *dir;
 
+	/*
+	 * If .out is -1, the buffer size to ask for when creating its pipe, or
+	 * 0 for the default. Only used on Windows, where the default is small.
+	 */
+	unsigned int out_pipe_size;
+
 	unsigned no_stdin:1;
 	unsigned no_stdout:1;
 	unsigned no_stderr:1;
@@ -217,6 +223,9 @@ char *git_shell_path(void);
  * See below for details.
  */
 int start_command(struct child_process *);
+
+/* Create a pipe with a buffer of the given size, as for "out_pipe_size". */
+int pipe_with_size(int fd[2], unsigned int size);
 
 /**
  * Wait for the completion of a sub-process that was started with
