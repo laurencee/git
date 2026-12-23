@@ -1326,10 +1326,33 @@ static int has_attribute(const char *attrs, const char *attr)
 	}
 }
 
+/*
+ * Tell the HTTP helper what this process will probably ask for after it has got
+ * the capabilities of the server, so that the helper can do so ahead.
+ */
+static void send_expected_request(struct transport *transport,
+				  const struct transport_ls_refs_options *options)
+{
+	struct helper_data *data = transport->data;
+	struct strbuf req = STRBUF_INIT;
+
+	if (!data->stateless_connect || data->connect ||
+	    !starts_with(transport->url, "http") ||
+	    get_protocol_version_config() != protocol_v2)
+		return;
+
+	expected_ls_refs_request(&req, the_hash_algo, options);
+	set_helper_option(transport, "expected-request", req.buf);
+	strbuf_release(&req);
+}
+
 static struct ref *get_refs_list(struct transport *transport, int for_push,
 				 struct transport_ls_refs_options *transport_options)
 {
 	get_helper(transport);
+
+	if (!for_push)
+		send_expected_request(transport, transport_options);
 
 	if (process_connect(transport, for_push))
 		return transport->vtable->get_refs_list(transport, for_push,

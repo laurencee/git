@@ -162,6 +162,15 @@ test_expect_success 'clone http repository' '
 
 	sed -e "s/^> accept-encoding: .*/> accept-encoding: ENCODINGS/" \
 			actual >actual.smudged &&
+
+	# With protocol v2, the first two requests overlap.
+	if test "$GIT_TEST_PROTOCOL_VERSION" != 0
+	then
+		sort exp >exp.sorted &&
+		mv exp.sorted exp &&
+		sort actual.smudged >actual.sorted &&
+		mv actual.sorted actual.smudged
+	fi &&
 	test_cmp exp actual.smudged &&
 
 	grep "accept-encoding:.*gzip" actual >actual.gzip

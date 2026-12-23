@@ -19,6 +19,7 @@
 #include "trace2.h"
 #include "strbuf.h"
 #include "version.h"
+#include "write-or-die.h"
 #include "protocol.h"
 #include "alias.h"
 #include "bundle-uri.h"
@@ -501,20 +502,20 @@ void check_stateless_delimiter(int stateless_rpc,
 		die("%s", error);
 }
 
-static void send_capabilities(int fd_out, struct packet_reader *reader)
+static void add_capabilities(struct strbuf *req, struct packet_reader *reader)
 {
 	const char *hash_name;
 	const char *promisor_remote_info;
 
 	if (server_supports_v2("agent"))
-		packet_write_fmt(fd_out, "agent=%s", git_user_agent_sanitized());
+		packet_buf_write(req, "agent=%s", git_user_agent_sanitized());
 
 	if (server_feature_v2("object-format", &hash_name)) {
 		int hash_algo = hash_algo_by_name(hash_name);
 		if (hash_algo == GIT_HASH_UNKNOWN)
 			die(_("unknown object format '%s' specified by server"), hash_name);
 		reader->hash_algo = &hash_algos[hash_algo];
-		packet_write_fmt(fd_out, "object-format=%s", reader->hash_algo->name);
+		packet_buf_write(req, "object-format=%s", reader->hash_algo->name);
 	} else {
 		reader->hash_algo = &hash_algos[GIT_HASH_SHA1_LEGACY];
 	}
@@ -522,7 +523,7 @@ static void send_capabilities(int fd_out, struct packet_reader *reader)
 		char *reply;
 		promisor_remote_reply(promisor_remote_info, &reply);
 		if (reply) {
-			packet_write_fmt(fd_out, "promisor-remote=%s", reply);
+			packet_buf_write(req, "promisor-remote=%s", reply);
 			free(reply);
 		}
 	}
@@ -531,19 +532,22 @@ static void send_capabilities(int fd_out, struct packet_reader *reader)
 int get_remote_bundle_uri(int fd_out, struct packet_reader *reader,
 			  struct bundle_list *bundles, int stateless_rpc)
 {
+	struct strbuf req = STRBUF_INIT;
 	int line_nr = 1, err = 0;
 
 	/* Assert bundle-uri support */
 	ensure_server_supports_v2("bundle-uri");
 
 	/* (Re-)send capabilities */
-	send_capabilities(fd_out, reader);
+	add_capabilities(&req, reader);
 
 	/* Send command */
-	packet_write_fmt(fd_out, "command=bundle-uri\n");
-	packet_delim(fd_out);
+	packet_buf_write(&req, "command=bundle-uri\n");
+	packet_buf_delim(&req);
 
-	packet_flush(fd_out);
+	packet_buf_flush(&req);
+	write_or_die(fd_out, req.buf, req.len);
+	strbuf_release(&req);
 
 	/* Process response from server */
 	while (packet_reader_read(reader) == PACKET_READ_NORMAL) {
@@ -580,44 +584,71 @@ int get_remote_bundle_uri(int fd_out, struct packet_reader *reader,
 	return err;
 }
 
+static void ls_refs_request(struct strbuf *req, struct packet_reader *reader,
+			    int for_push,
+			    const struct transport_ls_refs_options *options,
+			    const struct string_list *server_options)
+{
+	size_t i;
+
+	packet_buf_write(req, "command=ls-refs\n");
+
+	/* Send capabilities */
+	add_capabilities(req, reader);
+
+	if (server_options && server_options->nr) {
+		ensure_server_supports_v2("server-option");
+		for (i = 0; i < server_options->nr; i++)
+			packet_buf_write(req, "server-option=%s",
+					 server_options->items[i].string);
+	}
+
+	packet_buf_delim(req);
+	/* When pushing we don't want to request the peeled tags */
+	if (!for_push)
+		packet_buf_write(req, "peel\n");
+	packet_buf_write(req, "symrefs\n");
+	if (server_supports_feature("ls-refs", "unborn", 0))
+		packet_buf_write(req, "unborn\n");
+	for (i = 0; options && i < options->ref_prefixes.nr; i++)
+		packet_buf_write(req, "ref-prefix %s\n",
+				 options->ref_prefixes.v[i]);
+	packet_buf_flush(req);
+}
+
+void expected_ls_refs_request(struct strbuf *req,
+			      const struct git_hash_algo *algo,
+			      const struct transport_ls_refs_options *options)
+{
+	struct strvec saved = server_capabilities_v2;
+	struct packet_reader reader = { 0 };
+
+	strvec_init(&server_capabilities_v2);
+	strvec_push(&server_capabilities_v2, "agent=git");
+	strvec_push(&server_capabilities_v2, "ls-refs=unborn");
+	strvec_pushf(&server_capabilities_v2, "object-format=%s", algo->name);
+	ls_refs_request(req, &reader, 0, options, NULL);
+
+	strvec_clear(&server_capabilities_v2);
+	server_capabilities_v2 = saved;
+}
+
 struct ref **get_remote_refs(int fd_out, struct packet_reader *reader,
 			     struct ref **list, int for_push,
 			     struct transport_ls_refs_options *transport_options,
 			     const struct string_list *server_options,
 			     int stateless_rpc)
 {
-	size_t i;
-	struct strvec *ref_prefixes = transport_options ?
-		&transport_options->ref_prefixes : NULL;
+	struct strbuf req = STRBUF_INIT;
 	const char **unborn_head_target = transport_options ?
 		&transport_options->unborn_head_target : NULL;
 	*list = NULL;
 
 	ensure_server_supports_v2("ls-refs");
-	packet_write_fmt(fd_out, "command=ls-refs\n");
-
-	/* Send capabilities */
-	send_capabilities(fd_out, reader);
-
-	if (server_options && server_options->nr) {
-		ensure_server_supports_v2("server-option");
-		for (i = 0; i < server_options->nr; i++)
-			packet_write_fmt(fd_out, "server-option=%s",
-					 server_options->items[i].string);
-	}
-
-	packet_delim(fd_out);
-	/* When pushing we don't want to request the peeled tags */
-	if (!for_push)
-		packet_write_fmt(fd_out, "peel\n");
-	packet_write_fmt(fd_out, "symrefs\n");
-	if (server_supports_feature("ls-refs", "unborn", 0))
-		packet_write_fmt(fd_out, "unborn\n");
-	for (i = 0; ref_prefixes && i < ref_prefixes->nr; i++) {
-		packet_write_fmt(fd_out, "ref-prefix %s\n",
-				 ref_prefixes->v[i]);
-	}
-	packet_flush(fd_out);
+	ls_refs_request(&req, reader, for_push, transport_options,
+			server_options);
+	write_or_die(fd_out, req.buf, req.len);
+	strbuf_release(&req);
 
 	/* Process response from server */
 	while (packet_reader_read(reader) == PACKET_READ_NORMAL) {

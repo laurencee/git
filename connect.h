@@ -20,6 +20,18 @@ int parse_feature_request(const char *features, const char *feature);
 const char *server_feature_value(const char *feature, size_t *len_ret);
 
 struct packet_reader;
+struct git_hash_algo;
+struct strbuf;
+struct transport_ls_refs_options;
+
+/*
+ * Append the request that get_remote_refs() would send for a fetch from a
+ * current version of Git with the given object format.
+ */
+void expected_ls_refs_request(struct strbuf *req,
+			      const struct git_hash_algo *algo,
+			      const struct transport_ls_refs_options *options);
+
 enum protocol_version discover_version(struct packet_reader *reader);
 
 int server_supports_hash(const char *desired, int *feature_supported);

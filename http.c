@@ -2105,7 +2105,7 @@ void normalize_curl_result(CURLcode *result, long http_code,
 	}
 }
 
-static int is_retryable_http_code(long code)
+int is_retryable_http_code(long code)
 {
 	const char *p = http_retry_status_codes ? http_retry_status_codes : "429";
 	char *end;

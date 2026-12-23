@@ -61,6 +61,25 @@ struct options {
 static struct options options;
 static struct string_list cas_options = STRING_LIST_INIT_DUP;
 
+/*
+ * A request that Git will probably make once it knows the capabilities of the
+ * server. Sending it while the server still answers the request for these saves
+ * a round trip. The response is only used if Git then makes exactly this
+ * request.
+ */
+static struct {
+	struct strbuf request;
+	struct strbuf url;
+	struct strbuf response;
+	struct curl_slist *headers;
+	struct slot_results results;
+	struct active_request_slot *slot;
+} expected = {
+	.request = STRBUF_INIT,
+	.url = STRBUF_INIT,
+	.response = STRBUF_INIT,
+};
+
 static int set_option(const char *name, size_t namelen, const char *value)
 {
 	if (!strncmp(name, "verbosity", namelen)) {
@@ -94,6 +113,12 @@ static int set_option(const char *name, size_t namelen, const char *value)
 	}
 	else if (!strncmp(name, "deepen-not", namelen)) {
 		string_list_append(&options.deepen_not, value);
+		return 0;
+	}
+	else if (!strncmp(name, "expected-request", namelen)) {
+		strbuf_reset(&expected.request);
+		if (unquote_c_style(&expected.request, value, NULL))
+			return -1;
 		return 0;
 	}
 	else if (!strncmp(name, "deepen-relative", namelen)) {
@@ -908,6 +933,72 @@ static int can_retry_rpc(const struct rpc_state *rpc)
 	       !strcmp(rpc->service_name, "git-upload-archive");
 }
 
+static struct curl_slist *rpc_headers(const struct rpc_state *rpc,
+				      int needs_100_continue)
+{
+	struct curl_slist *headers = http_copy_default_headers();
+
+	headers = curl_slist_append(headers, rpc->hdr_content_type);
+	headers = curl_slist_append(headers, rpc->hdr_accept);
+	headers = curl_slist_append(headers, needs_100_continue ?
+		"Expect: 100-continue" : "Expect:");
+
+	headers = http_append_auth_header(&http_auth, headers);
+
+	/* Add Accept-Language header */
+	if (rpc->hdr_accept_language)
+		headers = curl_slist_append(headers, rpc->hdr_accept_language);
+
+	/* Add the extra Git-Protocol header */
+	if (rpc->protocol_header)
+		headers = curl_slist_append(headers, rpc->protocol_header);
+
+	return headers;
+}
+
+/* Whether the data is a list of pkt-lines that ends with a flush packet. */
+static int is_complete_response(const struct strbuf *data)
+{
+	size_t pos = 0;
+	int len = -1;
+
+	while (pos + 4 <= data->len) {
+		len = packet_length(data->buf + pos, data->len - pos);
+		if (len < 0 || len == 2)
+			return 0;
+		pos += len < 4 ? 4 : len;
+	}
+	return !len && pos == data->len;
+}
+
+/*
+ * Returns 1 if the response to the request in "rpc" has been passed on. If the
+ * server asked to try again later instead, waits and counts the attempt.
+ */
+static int use_expected_response(struct rpc_state *rpc, size_t *attempt)
+{
+	if (!expected.url.len || strcmp(expected.url.buf, rpc->service_url) ||
+	    rpc->len != expected.request.len ||
+	    memcmp(rpc->buf, expected.request.buf, rpc->len))
+		return 0;
+	/* Git may ask the same again later, and the answer may change. */
+	strbuf_reset(&expected.url);
+
+	if (expected.slot)
+		run_active_slot(expected.slot);
+	if (is_retryable_http_code(expected.results.http_code))
+		http_retry_wait(expected.results.http_code,
+				expected.results.retry_after, ++*attempt);
+	if (expected.results.curl_result != CURLE_OK ||
+	    expected.results.http_code != 200 ||
+	    !is_complete_response(&expected.response))
+		return 0;
+
+	write_or_die(rpc->in, expected.response.buf, expected.response.len);
+	packet_response_end(rpc->in);
+	return 1;
+}
+
 /*
  * If flush_received is true, do not attempt to read any more; just use what's
  * in rpc->buf.
@@ -945,6 +1036,10 @@ static int post_rpc(struct rpc_state *rpc, int stateless_connect, int flush_rece
 		}
 	}
 
+	if (stateless_connect && !large_request &&
+	    use_expected_response(rpc, &attempt))
+		return 0;
+
 	if (large_request) {
 		do {
 			err = probe_rpc(rpc, &results);
@@ -964,21 +1059,7 @@ static int post_rpc(struct rpc_state *rpc, int stateless_connect, int flush_rece
 	}
 
 retry:
-	headers = http_copy_default_headers();
-	headers = curl_slist_append(headers, rpc->hdr_content_type);
-	headers = curl_slist_append(headers, rpc->hdr_accept);
-	headers = curl_slist_append(headers, needs_100_continue ?
-		"Expect: 100-continue" : "Expect:");
-
-	headers = http_append_auth_header(&http_auth, headers);
-
-	/* Add Accept-Language header */
-	if (rpc->hdr_accept_language)
-		headers = curl_slist_append(headers, rpc->hdr_accept_language);
-
-	/* Add the extra Git-Protocol header */
-	if (rpc->protocol_header)
-		headers = curl_slist_append(headers, rpc->protocol_header);
+	headers = rpc_headers(rpc, needs_100_continue);
 
 	slot = get_active_slot();
 
@@ -1496,12 +1577,81 @@ free_specs:
 	strvec_clear(&specs);
 }
 
+static void finish_expected_request(void *data UNUSED)
+{
+	expected.slot = NULL;
+}
+
+static void init_rpc_headers(struct rpc_state *rpc, const char *service_name,
+			     enum protocol_version version)
+{
+	struct strbuf buf = STRBUF_INIT;
+	const char *accept_language = http_get_accept_language_header();
+
+	if (accept_language)
+		rpc->hdr_accept_language = xstrdup(accept_language);
+	rpc->service_name = service_name;
+	rpc->service_url = xstrfmt("%s%s", url.buf, service_name);
+	rpc->hdr_content_type = xstrfmt("Content-Type: application/x-%s-request",
+					service_name);
+	rpc->hdr_accept = xstrfmt("Accept: application/x-%s-result",
+				  service_name);
+	if (get_protocol_http_header(version, &buf))
+		rpc->protocol_header = strbuf_detach(&buf, NULL);
+}
+
+static void free_rpc_headers(struct rpc_state *rpc)
+{
+	free(rpc->service_url);
+	free(rpc->hdr_content_type);
+	free(rpc->hdr_accept);
+	free(rpc->hdr_accept_language);
+	free(rpc->protocol_header);
+}
+
+/* Is called again if the server asked for credentials the first time. */
+static void start_expected_request(void)
+{
+	struct rpc_state rpc = RPC_STATE_INIT;
+
+	if (expected.slot)
+		return;
+
+	init_rpc_headers(&rpc, "git-upload-pack", protocol_v2);
+	strbuf_reset(&expected.response);
+	strbuf_reset(&expected.url);
+	strbuf_addstr(&expected.url, rpc.service_url);
+	curl_slist_free_all(expected.headers);
+	expected.headers = rpc_headers(&rpc, 0);
+	free_rpc_headers(&rpc);
+
+	expected.slot = get_active_slot();
+	expected.slot->results = &expected.results;
+	expected.slot->callback_func = finish_expected_request;
+	curl_easy_setopt(expected.slot->curl, CURLOPT_NOBODY, 0L);
+	curl_easy_setopt(expected.slot->curl, CURLOPT_POST, 1L);
+	curl_easy_setopt(expected.slot->curl, CURLOPT_URL, expected.url.buf);
+	curl_easy_setopt(expected.slot->curl, CURLOPT_ENCODING, "");
+	curl_easy_setopt(expected.slot->curl, CURLOPT_POSTFIELDS,
+			 expected.request.buf);
+	curl_easy_setopt(expected.slot->curl, CURLOPT_POSTFIELDSIZE_LARGE,
+			 cast_size_t_to_curl_off_t(expected.request.len));
+	curl_easy_setopt(expected.slot->curl, CURLOPT_HTTPHEADER,
+			 expected.headers);
+	curl_easy_setopt(expected.slot->curl, CURLOPT_WRITEFUNCTION,
+			 fwrite_buffer);
+	curl_easy_setopt(expected.slot->curl, CURLOPT_WRITEDATA,
+			 &expected.response);
+	/* The message must not replace that of another request. */
+	curl_easy_setopt(expected.slot->curl, CURLOPT_ERRORBUFFER, NULL);
+	if (!start_active_slot(expected.slot))
+		expected.slot = NULL;
+}
+
 static int stateless_connect(const char *service_name)
 {
 	struct discovery *discover;
 	struct rpc_state rpc = RPC_STATE_INIT;
-	struct strbuf buf = STRBUF_INIT;
-	const char *accept_language;
 
 	/*
 	 * Run the info/refs request and see if the server supports protocol
@@ -1513,10 +1663,15 @@ static int stateless_connect(const char *service_name)
 	 * The "git-upload-archive" service is a read-only operation. Fallback
 	 * to use "git-upload-pack" service to discover protocol version.
 	 */
-	if (!strcmp(service_name, "git-upload-archive"))
+	if (!strcmp(service_name, "git-upload-archive")) {
 		discover = discover_refs("git-upload-pack", 0);
-	else
+	} else {
+		/* post_rpc() would compress a longer one. */
+		if (expected.request.len && expected.request.len <= 1024)
+			http_after_request = start_expected_request;
 		discover = discover_refs(service_name, 0);
+		http_after_request = NULL;
+	}
 	if (discover->version != protocol_v2) {
 		printf("fallback\n");
 		fflush(stdout);
@@ -1526,20 +1681,7 @@ static int stateless_connect(const char *service_name)
 		printf("\n");
 		fflush(stdout);
 	}
-	accept_language = http_get_accept_language_header();
-	if (accept_language)
-		rpc.hdr_accept_language = xstrfmt("%s", accept_language);
-
-	rpc.service_name = service_name;
-	rpc.service_url = xstrfmt("%s%s", url.buf, rpc.service_name);
-	rpc.hdr_content_type = xstrfmt("Content-Type: application/x-%s-request", rpc.service_name);
-	rpc.hdr_accept = xstrfmt("Accept: application/x-%s-result", rpc.service_name);
-	if (get_protocol_http_header(discover->version, &buf)) {
-		rpc.protocol_header = strbuf_detach(&buf, NULL);
-	} else {
-		rpc.protocol_header = NULL;
-		strbuf_release(&buf);
-	}
+	init_rpc_headers(&rpc, service_name, discover->version);
 	rpc.buf = xmalloc(http_post_buffer);
 	rpc.alloc = http_post_buffer;
 	rpc.len = 0;
@@ -1577,13 +1719,8 @@ static int stateless_connect(const char *service_name)
 		rpc.len = 0;
 	}
 
-	free(rpc.service_url);
-	free(rpc.hdr_content_type);
-	free(rpc.hdr_accept);
-	free(rpc.hdr_accept_language);
-	free(rpc.protocol_header);
+	free_rpc_headers(&rpc);
 	free(rpc.buf);
-	strbuf_release(&buf);
 
 	return 0;
 }

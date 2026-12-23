@@ -556,6 +556,13 @@ set by Git if the remote helper has the 'option' capability.
 	to be passed back from the remote.  This mode is used when fetching
 	refs.
 
+'option expected-request' <string>::
+	The first request, a C-style quoted string, that the caller expects
+	to make after `stateless-connect git-upload-pack`. The helper may
+	send it to the server while the server still answers the request
+	for the capabilities, and use the response if the caller then makes
+	exactly this request.
+
 SEE ALSO
 --------
 linkgit:git-remote[1]

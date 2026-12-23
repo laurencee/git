@@ -209,6 +209,8 @@ int http_get_strbuf(const char *url, struct strbuf *result, struct http_get_opti
 int http_get_file(const char *url, const char *filename,
 		  struct http_get_options *options);
 
+int is_retryable_http_code(long code);
+
 /*
  * Wait before retrying a transient HTTP error (1-based attempt count).
  * Returns 0 if the caller should retry, or -1 to stop retrying.
