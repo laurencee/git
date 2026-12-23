@@ -19,6 +19,12 @@ struct transport_vtable {
 	int (*set_option)(struct transport *connection, const char *name,
 			  const char *value);
 	/**
+	 * Optional: start what contacting the remote will need, without
+	 * waiting for it.
+	 **/
+	void (*prepare)(struct transport *transport);
+
+	/**
 	 * Returns a list of the remote side's refs. In order to allow
 	 * the transport to try to share connections, for_push is a
 	 * hint as to whether the ultimate operation is a push or a fetch.

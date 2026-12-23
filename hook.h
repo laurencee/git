@@ -272,6 +272,25 @@ int run_hooks_opt(struct repository *r, const char *hook_name,
 		  struct run_hooks_opt *options);
 
 /**
+ * Starts the hook before the input for its "feed_pipe" callback is known, so
+ * that the hook can initialize while the caller gathers that input.  Clears
+ * "options" in any case, like run_hooks_opt().
+ *
+ * Returns NULL unless exactly one hook is enabled for the event and it can be
+ * started.  The caller then has to use run_hooks_opt() later.  Otherwise, it
+ * must pass the result to either finish_early_hook() or cancel_early_hook().
+ */
+struct early_hook;
+struct early_hook *start_early_hook(struct repository *r, const char *hook_name,
+				    struct run_hooks_opt *options);
+
+/* Feeds the hook and waits for it.  Returns the same as run_hooks_opt(). */
+int finish_early_hook(struct early_hook *hook);
+
+/* Terminates the hook.  Does nothing if "hook" is NULL. */
+void cancel_early_hook(struct early_hook *hook);
+
+/**
  * A wrapper for run_hooks_opt() which provides a dummy "struct
  * run_hooks_opt" initialized with "RUN_HOOKS_OPT_INIT".
  */

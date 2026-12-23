@@ -374,6 +374,9 @@ static int push_with_options(struct transport *transport, struct refspec *rs,
 	transport_set_verbosity(transport, verbosity, progress);
 	transport->family = family;
 
+	if (!(flags & TRANSPORT_PUSH_NO_HOOK))
+		transport_start_early_hook(the_repository, transport);
+
 	if (receivepack)
 		transport_set_option(transport,
 				     TRANS_OPT_RECEIVEPACK, receivepack);

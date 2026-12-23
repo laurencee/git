@@ -138,3 +138,13 @@ This will result in only b (a and c are cleared).
 	If set to `false`, disable use of bitmaps for `git push` even if
 	`pack.useBitmaps` is `true`, without preventing other git operations
 	from using bitmaps. Default is `true`.
+
+`push.startHookEarly`::
+	If set to `true`, `git push` starts the `pre-push` hook before it
+	contacts the remote, so that the hook can initialize during the
+	connection. The hook receives the refs on its standard input once
+	the remote has listed its own, and Git still waits for the hook
+	before it sends anything. If the push fails before then, Git
+	terminates the hook. Only use this with a hook that has no effect
+	until it has read its standard input. This has no effect if
+	several `pre-push` hooks are enabled. Default is `false`.

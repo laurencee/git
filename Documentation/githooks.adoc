@@ -254,6 +254,14 @@ ref is to be deleted, the `<local-ref>` will be supplied as `(delete)` and the
 was specified by something other than a name which could be expanded (such as
 `HEAD~`, or an object name) it will be supplied as it was originally given.
 
+All branches that the remote has before the push are listed in the file named
+by the environment variable `GIT_PUSH_REMOTE_BRANCHES`, with lines of the form:
+
+  <remote-object-name> TAB <remote-ref> LF
+
+This file is complete once the hook has read its standard input to the end, and
+removed after the hook. If it does not exist then, Git could not write it.
+
 If this hook exits with a non-zero status, `git push` will abort without
 pushing anything.  Information about why the push is rejected may be sent
 to the user by writing to standard error.

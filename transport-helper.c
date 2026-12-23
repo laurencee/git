@@ -54,6 +54,9 @@ struct helper_data {
 	 */
 	unsigned get_refs_list_called : 1;
 
+	/* Whether the helper has not only been started. */
+	unsigned got_capabilities : 1;
+
 	char *export_marks;
 	char *import_marks;
 	/* These go from remote name (as in "list") to private name */
@@ -154,7 +157,7 @@ static char *exec_path_helper(const char *name)
 	return strbuf_detach(&path, NULL);
 }
 
-static struct child_process *get_helper(struct transport *transport)
+static void launch_helper(struct transport *transport)
 {
 	struct helper_data *data = transport->data;
 	struct strbuf buf = STRBUF_INIT;
@@ -164,7 +167,7 @@ static struct child_process *get_helper(struct transport *transport)
 	int code;
 
 	if (data->helper)
-		return data->helper;
+		return;
 
 	helper = xmalloc(sizeof(*helper));
 	child_process_init(helper);
@@ -190,7 +193,7 @@ static struct child_process *get_helper(struct transport *transport)
 
 	strbuf_addf(&buf, "remote-%s", data->name);
 	helper->trace2_child_class = strintern(buf.buf);
-	strbuf_reset(&buf);
+	strbuf_release(&buf);
 
 	code = start_command(helper);
 	if (code < 0 && errno == ENOENT)
@@ -212,6 +215,19 @@ static struct child_process *get_helper(struct transport *transport)
 	if (duped < 0)
 		die_errno(_("can't dup helper output fd"));
 	data->out = xfdopen(duped, "r");
+}
+
+static struct child_process *get_helper(struct transport *transport)
+{
+	struct helper_data *data = transport->data;
+	struct strbuf buf = STRBUF_INIT;
+	struct child_process *helper;
+
+	launch_helper(transport);
+	helper = data->helper;
+	if (data->got_capabilities)
+		return helper;
+	data->got_capabilities = 1;
 
 	sigchain_push(SIGPIPE, SIG_IGN);
 	if (write_constant_gently(helper->in, "capabilities\n") < 0)
@@ -305,6 +321,7 @@ static int disconnect_helper(struct transport *transport)
 		fclose(data->out);
 		res = finish_command(data->helper);
 		FREE_AND_NULL(data->helper);
+		data->got_capabilities = 0;
 	}
 	FREE_AND_NULL(data->name);
 	return res;
@@ -1405,6 +1422,7 @@ static int get_bundle_uri(struct transport *transport)
 
 static struct transport_vtable vtable = {
 	.set_option	= set_helper_option,
+	.prepare	= launch_helper,
 	.get_refs_list	= get_refs_list,
 	.get_bundle_uri = get_bundle_uri,
 	.fetch_refs	= fetch_refs,

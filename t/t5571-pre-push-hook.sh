@@ -150,4 +150,130 @@ test_expect_success 'can write to stderr' '
 	test_cmp expect actual
 '
 
+test_expect_success 'push.startHookEarly starts the hook before connecting' '
+	test_when_finished "rm -f started actual" &&
+	test_hook --clobber pre-push <<-\EOF &&
+	>started
+	echo "$1" >actual
+	echo "$2" >>actual
+	cat >>actual
+	EOF
+	write_script receive-pack-after-hook <<-\EOF &&
+	i=0
+	while ! test -f started
+	do
+		i=$((i + 1))
+		test $i -le 60 || exit 1
+		sleep 1
+	done
+	exec git-receive-pack "$@"
+	EOF
+
+	test_commit early &&
+	cat >expect <<-EOF &&
+	parent1
+	repo1
+	refs/heads/main $(git rev-parse main) refs/heads/early $(test_oid zero)
+	EOF
+	git -c push.startHookEarly=true push \
+		--receive-pack="\"$PWD/receive-pack-after-hook\"" \
+		parent1 main:early &&
+	test_cmp expect actual
+'
+
+test_expect_success 'push.startHookEarly respects a failing hook' '
+	test_when_finished "rm -f actual" &&
+	test_hook --clobber pre-push <<-\EOF &&
+	cat >actual
+	exit 1
+	EOF
+
+	test_must_fail git -c push.startHookEarly=true push parent1 \
+		main:refused &&
+	test_grep "refs/heads/refused" actual &&
+	test_must_fail git -C repo1 rev-parse --verify refs/heads/refused
+'
+
+test_expect_success 'push.startHookEarly runs the hook without refs to push' '
+	test_when_finished "rm -f actual" &&
+	test_hook --clobber pre-push <<-\EOF &&
+	cat >actual
+	EOF
+
+	git -c push.startHookEarly=true push parent1 main:early &&
+	test_must_be_empty actual
+'
+
+test_expect_success 'push.startHookEarly accepts a hook that ignores its input' '
+	test_hook --clobber pre-push <<-\EOF &&
+	exit 0
+	EOF
+
+	git -c push.startHookEarly=true push parent1 main:ignored-input &&
+	git -C repo1 rev-parse --verify refs/heads/ignored-input
+'
+
+test_expect_success 'push.startHookEarly stops the hook if the push fails first' '
+	test_when_finished "rm -f finished" &&
+	test_hook --clobber pre-push <<-\EOF &&
+	read line
+	>finished
+	EOF
+
+	test_must_fail git -c push.startHookEarly=true push \
+		"$PWD/missing" main 2>err &&
+	test_must_fail git -c push.startHookEarly=true push parent1 \
+		refs/heads/none:early 2>>err &&
+	test_grep ! "died of signal" err &&
+	test_path_is_missing finished
+'
+
+test_expect_success 'push.startHookEarly leaves several hooks to the usual path' '
+	test_when_finished "rm -f traditional configured" &&
+	test_hook --clobber pre-push <<-\EOF &&
+	cat >traditional
+	EOF
+
+	test_config hook.other.event pre-push &&
+	test_config hook.other.command "cat >configured; :" &&
+	git -c push.startHookEarly=true push parent1 main:several &&
+	test_grep "refs/heads/several" traditional &&
+	test_cmp traditional configured
+'
+
+for early in false true
+do
+	test_expect_success "the hook gets the branches of the remote (early: $early)" '
+		test_when_finished "rm -rf branches.git actual branches" &&
+		git init --bare branches.git &&
+		test_hook --clobber pre-push <<-\EOF &&
+		cat >actual
+		cp "$GIT_PUSH_REMOTE_BRANCHES" branches
+		EOF
+		test_config push.startHookEarly $early &&
+
+		git push branches.git main:one &&
+		test_must_be_empty branches &&
+		git push branches.git main~:one -f &&
+		printf "%s\trefs/heads/one\n" $(git rev-parse main) >expect &&
+		test_cmp expect branches &&
+
+		git push branches.git main:two &&
+		printf "%s\trefs/heads/one\n" $(git rev-parse main~) >expect &&
+		test_cmp expect branches &&
+
+		git push branches.git :one &&
+		printf "%s\trefs/heads/two\n" $(git rev-parse main) >>expect &&
+		test_cmp expect branches &&
+
+		git push branches.git main:two main:three &&
+		printf "%s\trefs/heads/two\n" $(git rev-parse main) >expect &&
+		test_cmp expect branches &&
+
+		test_must_fail git push branches.git main~:two &&
+		ls .git >files &&
+		test_grep ! push-remote-branches files
+	'
+done
+
 test_done

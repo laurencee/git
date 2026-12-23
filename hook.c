@@ -11,6 +11,7 @@
 #include "path.h"
 #include "run-command.h"
 #include "setup.h"
+#include "sigchain.h"
 #include "strbuf.h"
 #include "strmap.h"
 #include "thread-utils.h"
@@ -883,6 +884,101 @@ cleanup:
 	free(cb_data.hook_command_list);
 	run_hooks_opt_clear(options);
 	return ret;
+}
+
+struct early_hook {
+	struct child_process process;
+	struct run_hooks_opt options;
+	struct hook_cb_data cb_data;
+	void *feed_data;
+};
+
+static void free_early_hook(struct early_hook *hook)
+{
+	string_list_clear_func(hook->cb_data.hook_command_list, hook_free);
+	free(hook->cb_data.hook_command_list);
+	run_hooks_opt_clear(&hook->options);
+	free(hook);
+}
+
+static bool has_one_enabled_hook(struct string_list *hook_list)
+{
+	size_t enabled = 0;
+
+	for (size_t i = 0; i < hook_list->nr; i++) {
+		struct hook *h = hook_list->items[i].util;
+		if (!h->event_disabled &&
+		    !(h->kind == HOOK_CONFIGURED && h->u.configured.disabled))
+			enabled++;
+	}
+	return enabled == 1;
+}
+
+struct early_hook *start_early_hook(struct repository *r, const char *hook_name,
+				    struct run_hooks_opt *options)
+{
+	struct early_hook *hook;
+	struct run_hooks_opt empty = RUN_HOOKS_OPT_INIT;
+
+	if (!options->feed_pipe)
+		BUG("only a hook with a feed_pipe callback can start early");
+
+	CALLOC_ARRAY(hook, 1);
+	child_process_init(&hook->process);
+	hook->options = *options;
+	*options = empty;
+	hook->cb_data.hook_name = hook_name;
+	hook->cb_data.options = &hook->options;
+	hook->cb_data.hook_command_list = list_hooks(r, hook_name,
+						     &hook->options);
+
+	disable_hooks_without_attribute(r, &hook->options,
+					hook->cb_data.hook_command_list);
+	if (!has_one_enabled_hook(hook->cb_data.hook_command_list) ||
+	    get_hook_jobs(r, &hook->options, hook_name,
+			  hook->cb_data.hook_command_list) != 1)
+		goto fail;
+
+	pick_next_hook(&hook->process, NULL, &hook->cb_data, &hook->feed_data);
+	hook->process.clean_on_exit = 1;
+	if (start_command(&hook->process))
+		goto fail;
+	/* Later children must not keep this pipe open. */
+	fcntl(hook->process.in, F_SETFD, FD_CLOEXEC);
+
+	return hook;
+
+fail:
+	child_process_clear(&hook->process);
+	free_early_hook(hook);
+	return NULL;
+}
+
+int finish_early_hook(struct early_hook *hook)
+{
+	int ret;
+
+	sigchain_push(SIGPIPE, SIG_IGN);
+	do {
+		ret = hook->options.feed_pipe(hook->process.in, &hook->cb_data,
+					      hook->feed_data);
+	} while (!ret);
+	if (ret < 0)
+		die_errno("feed_pipe");
+	close(hook->process.in);
+	sigchain_pop(SIGPIPE);
+
+	ret = finish_command(&hook->process);
+	free_early_hook(hook);
+	return ret;
+}
+
+void cancel_early_hook(struct early_hook *hook)
+{
+	if (!hook)
+		return;
+	terminate_command(&hook->process);
+	free_early_hook(hook);
 }
 
 int run_hooks(struct repository *r, const char *hook_name)

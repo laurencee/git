@@ -144,6 +144,10 @@ struct transport {
 	enum transport_family family;
 
 	const struct git_hash_algo *hash_algo;
+
+	/* Set by transport_start_early_hook(), and the refs to feed it. */
+	struct early_hook *early_hook;
+	struct ref *early_hook_refs;
 };
 
 #define TRANSPORT_PUSH_ALL			(1<<0)
@@ -260,6 +264,15 @@ void transport_set_verbosity(struct transport *transport, int verbosity,
 #define REJECT_FETCH_FIRST      0x08
 #define REJECT_NEEDS_FORCE      0x10
 #define REJECT_REF_NEEDS_UPDATE 0x20
+
+/*
+ * If push.startHookEarly is set, start the "pre-push" hook now, for
+ * transport_push() to use. Call this before anything that contacts the remote.
+ * Contacting the remote takes longer than the hook usually takes to start, so
+ * this first starts what that needs.
+ */
+void transport_start_early_hook(struct repository *repo,
+				struct transport *transport);
 
 int transport_push(struct repository *repo,
 		   struct transport *connection,

@@ -1,12 +1,14 @@
 #define USE_THE_REPOSITORY_VARIABLE
 
 #include "git-compat-util.h"
+#include "abspath.h"
 #include "advice.h"
 #include "config.h"
 #include "environment.h"
 #include "hex.h"
 #include "transport.h"
 #include "hook.h"
+#include "path.h"
 #include "pkt-line.h"
 #include "fetch-pack.h"
 #include "fetch-object-info.h"
@@ -24,6 +26,7 @@
 #include "string-list.h"
 #include "oid-array.h"
 #include "sigchain.h"
+#include "tempfile.h"
 #include "trace2.h"
 #include "transport-internal.h"
 #include "protocol.h"
@@ -1381,19 +1384,19 @@ static void die_with_unpushed_submodules(struct string_list *needs_pushing)
 
 struct feed_pre_push_hook_data {
 	struct strbuf buf;
-	const struct ref *refs;
+	struct ref *const *next;
 };
 
 static int pre_push_hook_feed_stdin(int hook_stdin_fd, void *pp_cb UNUSED, void *pp_task_cb)
 {
 	struct feed_pre_push_hook_data *data = pp_task_cb;
-	const struct ref *r = data->refs;
+	const struct ref *r = *data->next;
 	int ret = 0;
 
 	if (!r)
 		return 1; /* no more refs */
 
-	data->refs = r->next;
+	data->next = &r->next;
 
 	switch (r->status) {
 	case REF_STATUS_REJECT_NONFASTFORWARD:
@@ -1425,7 +1428,7 @@ static void *pre_push_hook_data_alloc(void *feed_pipe_ctx)
 	struct feed_pre_push_hook_data *data;
 	CALLOC_ARRAY(data, 1);
 	strbuf_init(&data->buf, 0);
-	data->refs = (struct ref *)feed_pipe_ctx;
+	data->next = feed_pipe_ctx;
 	return data;
 }
 
@@ -1438,19 +1441,65 @@ static void pre_push_hook_data_free(void *data)
 	free(d);
 }
 
-static int run_pre_push_hook(struct transport *transport,
-			     struct ref *remote_refs)
+static char *remote_branches_path(void)
 {
-	struct run_hooks_opt opt = RUN_HOOKS_OPT_INIT;
-	int ret = 0;
+	char *path = repo_git_path(the_repository,
+				   "push-remote-branches-%"PRIuMAX,
+				   (uintmax_t)getpid());
+	char *absolute = absolute_pathdup(path);
 
-	strvec_push(&opt.args, transport->remote->name);
-	strvec_push(&opt.args, transport->url);
+	free(path);
+	return absolute;
+}
 
-	opt.feed_pipe = pre_push_hook_feed_stdin;
-	opt.feed_pipe_ctx = remote_refs;
-	opt.feed_pipe_cb_data_alloc = pre_push_hook_data_alloc;
-	opt.feed_pipe_cb_data_free = pre_push_hook_data_free;
+/*
+ * The input of the pre-push hook only tells which objects the refs to push
+ * have on the remote. List all branches of the remote in a file, so that the
+ * hook does not have to contact the remote again. Returns NULL if the file
+ * cannot be written.
+ */
+static struct tempfile *write_remote_branches(const struct ref *refs)
+{
+	struct tempfile *file;
+	struct strbuf buf = STRBUF_INIT;
+	char *path = remote_branches_path();
+
+	for (const struct ref *ref = refs; ref; ref = ref->next) {
+		if (is_null_oid(&ref->old_oid) ||
+		    !starts_with(ref->name, "refs/heads/"))
+			continue;
+		strbuf_addf(&buf, "%s\t%s\n", oid_to_hex(&ref->old_oid),
+			    ref->name);
+	}
+
+	/* A process with the same ID may have left one. */
+	unlink(path);
+	file = repo_create_tempfile(the_repository, path);
+	if (file && (write_in_full(get_tempfile_fd(file), buf.buf, buf.len) < 0 ||
+		     close_tempfile_gently(file)))
+		delete_tempfile(&file);
+
+	strbuf_release(&buf);
+	free(path);
+	return file;
+}
+
+/* The hook reads "*remote_refs" only once it is fed. */
+static void prepare_pre_push_hook(struct run_hooks_opt *opt,
+				  struct transport *transport,
+				  struct ref **remote_refs)
+{
+	char *branches = remote_branches_path();
+
+	strvec_pushf(&opt->env, "GIT_PUSH_REMOTE_BRANCHES=%s", branches);
+	free(branches);
+	strvec_push(&opt->args, transport->remote->name);
+	strvec_push(&opt->args, transport->url);
+
+	opt->feed_pipe = pre_push_hook_feed_stdin;
+	opt->feed_pipe_ctx = remote_refs;
+	opt->feed_pipe_cb_data_alloc = pre_push_hook_data_alloc;
+	opt->feed_pipe_cb_data_free = pre_push_hook_data_free;
 
 	/*
 	 * pre-push hooks keep stdout and stderr separate by default for
@@ -1458,10 +1507,47 @@ static int run_pre_push_hook(struct transport *transport,
 	 * via hook.jobs > 1 or -j, get_hook_jobs() will set stdout_to_stderr=1
 	 * automatically so run-command can de-interleave the outputs.
 	 */
-	opt.stdout_to_stderr = 0;
+	opt->stdout_to_stderr = 0;
+}
 
-	ret = run_hooks_opt(the_repository, "pre-push", &opt);
+void transport_start_early_hook(struct repository *r,
+				struct transport *transport)
+{
+	struct run_hooks_opt opt = RUN_HOOKS_OPT_INIT;
+	int early = 0;
 
+	repo_config_get_bool(r, "push.starthookearly", &early);
+	if (!early)
+		return;
+
+	if (transport->vtable->prepare)
+		transport->vtable->prepare(transport);
+
+	prepare_pre_push_hook(&opt, transport, &transport->early_hook_refs);
+	transport->early_hook = start_early_hook(r, "pre-push", &opt);
+}
+
+static int run_pre_push_hook(struct transport *transport,
+			     struct ref **remote_refs)
+{
+	struct run_hooks_opt opt = RUN_HOOKS_OPT_INIT;
+	struct early_hook *early_hook = transport->early_hook;
+	struct tempfile *branches = NULL;
+	int ret;
+
+	if (early_hook || hook_exists(the_repository, "pre-push"))
+		branches = write_remote_branches(*remote_refs);
+
+	if (early_hook) {
+		transport->early_hook = NULL;
+		transport->early_hook_refs = *remote_refs;
+		ret = finish_early_hook(early_hook);
+	} else {
+		prepare_pre_push_hook(&opt, transport, remote_refs);
+		ret = run_hooks_opt(the_repository, "pre-push", &opt);
+	}
+
+	delete_tempfile(&branches);
 	return ret;
 }
 
@@ -1527,7 +1613,7 @@ int transport_push(struct repository *r,
 		flags & TRANSPORT_PUSH_FORCE);
 
 	if (!(flags & TRANSPORT_PUSH_NO_HOOK))
-		if (run_pre_push_hook(transport, remote_refs))
+		if (run_pre_push_hook(transport, &remote_refs))
 			goto done;
 
 	if ((flags & (TRANSPORT_RECURSE_SUBMODULES_ON_DEMAND |
@@ -1731,6 +1817,8 @@ int transport_connect(struct transport *transport,
 int transport_disconnect(struct transport *transport)
 {
 	int ret = 0;
+
+	cancel_early_hook(transport->early_hook);
 	if (transport->vtable->disconnect)
 		ret = transport->vtable->disconnect(transport);
 	if (transport->got_remote_refs)
