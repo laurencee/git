@@ -677,7 +677,8 @@ static int pick_next_hook(struct child_process *cp,
 		if (!h->u.configured.command)
 			BUG("non-disabled HOOK_CONFIGURED hook has no command");
 		if (!cp->dir &&
-		    starts_with(h->u.configured.command, "git-lfs pre-push")) {
+		    (starts_with(h->u.configured.command, "git-lfs pre-push") ||
+		     starts_with(h->u.configured.command, "git-lfs post-"))) {
 			char *env = lfs_repo_info(hook_cb->repository, 0);
 
 			if (env)

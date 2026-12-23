@@ -278,6 +278,15 @@ test_expect_success 'tell the pre-push hook about the repository' '
 	test_grep ! "lfs.repositoryformatversion" trace
 '
 
+test_expect_success 'tell a post-commit hook about the repository' '
+	test_config hook.lfs-post-commit.command "git-lfs post-commit" &&
+	test_config hook.lfs-post-commit.event post-commit &&
+	lfs_repo_info 0 0 0 >expect &&
+	rm -f lfs-started &&
+	git commit --allow-empty -m hook &&
+	test_cmp expect lfs-started
+'
+
 test_expect_success 'tell "git lfs" about the repository' '
 	test_when_finished "rm -rf outside && git worktree remove -f linked" &&
 	lfs_repo_info 0 0 0 >expect &&
