@@ -1230,7 +1230,10 @@ test_expect_success 'hook.<friendly-name>.ifAttribute skips a hook without its a
 		git commit -m lockable &&
 		git checkout - &&
 		git worktree add ../attr-worktree lockable 2>err &&
-		test_grep ran err
+		test_grep ran err &&
+		git worktree remove ../attr-worktree &&
+		git worktree add --detach ../attr-worktree 2>err &&
+		test_grep ! ran err
 	)
 '
 

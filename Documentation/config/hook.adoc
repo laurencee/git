@@ -42,9 +42,10 @@ hook.<friendly-name>.ifAttribute::
 	nothing to do in the repository. The attribute need not apply to any
 	file, as only the text of the files is searched. Of the
 	`.gitattributes` files in the working tree, only the one at the top
-	level and those in the index are read. The hook always runs if this
-	is unset or empty, if there is no working tree, and for a working
-	tree that `git worktree add` creates. {see-git-hook}
+	level and those in the index are read. For a working tree that
+	`git worktree add` creates, its own files are searched. The hook
+	always runs if this is unset or empty, and if there is no working
+	tree. {see-git-hook}
 
 hook.<friendly-name>.parallel::
 	Whether the hook `hook.<friendly-name>` may run in parallel with other hooks

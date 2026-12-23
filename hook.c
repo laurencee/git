@@ -601,9 +601,19 @@ static void disable_hooks_without_attribute(struct repository *r,
 					    const struct run_hooks_opt *options,
 					    struct string_list *hook_list)
 {
-	/* With "dir", the hook is for another working tree. */
-	if (!r || !r->gitdir || options->dir)
+	struct repository other;
+
+	if (!r || !r->gitdir)
 		return;
+	if (options->dir) {
+		char *gitdir = xstrfmt("%s/.git", options->dir);
+		int ret = repo_init(&other, gitdir, options->dir);
+
+		free(gitdir);
+		if (ret)
+			return;
+		r = &other;
+	}
 
 	for (size_t i = 0; i < hook_list->nr; i++) {
 		struct hook *h = hook_list->items[i].util;
@@ -615,6 +625,9 @@ static void disable_hooks_without_attribute(struct repository *r,
 		h->u.configured.disabled =
 			!git_attr_files_mention(r, h->u.configured.attribute);
 	}
+
+	if (r == &other)
+		repo_clear(&other);
 }
 
 static int pick_next_hook(struct child_process *cp,
