@@ -4541,21 +4541,27 @@ int diff_populate_filespec(struct repository *r,
 		fd = open(s->path, O_RDONLY);
 		if (fd < 0)
 			goto err_empty;
-		s->data = xmmap(NULL, s->size, PROT_READ, MAP_PRIVATE, fd, 0);
-		close(fd);
-		s->should_munmap = 1;
 
 		/*
 		 * Convert from working tree format to canonical git format
 		 */
-		if (convert_to_git(r->index, s->path, s->data, s->size, &buf, conv_flags)) {
-			size_t size = 0;
+		if (would_convert_to_git_filter_fd(r->index, s->path)) {
+			convert_to_git_filter_fd(r->index, s->path, fd, &buf,
+						 conv_flags);
+			close(fd);
+		} else {
+			s->data = xmmap(NULL, s->size, PROT_READ, MAP_PRIVATE,
+					fd, 0);
+			close(fd);
+			s->should_munmap = 1;
+			if (!convert_to_git(r->index, s->path, s->data, s->size,
+					    &buf, conv_flags))
+				return 0;
 			munmap(s->data, s->size);
 			s->should_munmap = 0;
-			s->data = strbuf_detach(&buf, &size);
-			s->size = size;
-			s->should_free = 1;
 		}
+		s->data = strbuf_detach(&buf, &s->size);
+		s->should_free = 1;
 	}
 	else {
 		struct object_info info = {
@@ -4954,6 +4960,13 @@ static void diff_fill_oid_info(struct diff_filespec *one, struct index_state *is
 			struct stat st;
 			if (one->is_stdin) {
 				oidclr(&one->oid, the_repository->hash_algo);
+				return;
+			}
+			if (S_ISREG(one->mode) && one->data && one->size) {
+				/* Converting a large file again is slow. */
+				hash_object_file(the_repository->hash_algo,
+						 one->data, one->size, OBJ_BLOB,
+						 &one->oid);
 				return;
 			}
 			if (lstat(one->path, &st) < 0)

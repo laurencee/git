@@ -9,7 +9,8 @@ filter.<driver>.smudge::
 	linkgit:gitattributes[5] for details.
 
 filter.<driver>.useLfsStore::
-	If true and `filter.<driver>.process` is exactly `git-lfs
+	If true, `filter.<driver>.required` is true and
+	`filter.<driver>.process` is exactly `git-lfs
 	filter-process`, convert files whose content is in the local object
 	store of Git LFS, or can be added to it, without starting Git LFS.
 	Git still starts it when an object has to be downloaded, in a

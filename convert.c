@@ -1089,8 +1089,56 @@ static int apply_lfs_store(const char *path, const char *src, size_t len,
 
 static int can_use_lfs_store(const struct convert_driver *drv)
 {
-	return drv->use_lfs_store && drv->process &&
+	return drv->use_lfs_store && drv->required && drv->process &&
 	       !strcmp(drv->process, LFS_FILTER_PROCESS);
+}
+
+/* Return the blob if it is short enough for a pointer. */
+static char *read_lfs_pointer(struct repository *r,
+			      const struct object_id *oid, unsigned flags,
+			      size_t *len)
+{
+	struct object_info info = OBJECT_INFO_INIT;
+	enum object_type type;
+	void *pointer;
+
+	info.typep = &type;
+	info.sizep = len;
+	if (odb_read_object_info_extended(r->objects, oid, &info, flags) < 0 ||
+	    type != OBJ_BLOB || *len >= LFS_POINTER_MAX_LEN)
+		return NULL;
+
+	info.contentp = &pointer;
+	if (odb_read_object_info_extended(r->objects, oid, &info, flags) < 0)
+		return NULL;
+	return pointer;
+}
+
+int convert_lfs_size_differs(struct index_state *istate, const char *path,
+			     const struct object_id *oid, size_t size)
+{
+	struct conv_attrs ca;
+	char *pointer;
+	size_t len, pointer_size;
+	int ret;
+
+	/* Git LFS leaves a file that is a pointer itself unchanged. */
+	if (size < LFS_POINTER_MAX_LEN)
+		return 0;
+
+	convert_attrs(istate, &ca, path);
+	if (!ca.drv || !can_use_lfs_store(ca.drv))
+		return 0;
+
+	/* This is about the entry itself, so do not follow a replacement. */
+	pointer = read_lfs_pointer(istate->repo, oid,
+				   OBJECT_INFO_SKIP_FETCH_OBJECT, &len);
+	if (!pointer)
+		return 0;
+	ret = lfs_store_pointer_size(istate->repo, pointer, len,
+				     &pointer_size) && pointer_size != size;
+	free(pointer);
+	return ret;
 }
 
 static int apply_filter(const char *path, const char *src, size_t len,

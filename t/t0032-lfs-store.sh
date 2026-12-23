@@ -71,6 +71,16 @@ test_expect_success 'add uses an object the store already has' '
 	test_cmp small.pointer actual
 '
 
+test_expect_success 'add a file that is too large to keep in memory' '
+	test_when_finished "git rm -f --cached huge.bin && rm huge.bin" &&
+	test-tool genrandom huge 70000000 >huge.bin &&
+	pointer huge.bin >expect &&
+	expect_filter_unneeded git add huge.bin &&
+	git cat-file blob :huge.bin >actual &&
+	test_cmp expect actual &&
+	test_cmp_bin huge.bin "$(object huge.bin)"
+'
+
 test_expect_success 'checkout reads objects from the store' '
 	git commit -m objects &&
 	for f in small large
@@ -79,6 +89,32 @@ test_expect_success 'checkout reads objects from the store' '
 		expect_filter_unneeded git checkout -- $f.bin &&
 		test_cmp_bin $f.orig $f.bin || return 1
 	done
+'
+
+test_expect_success 'status and diff of a modified file' '
+	test_when_finished "git checkout -- large.bin" &&
+	echo more >>large.bin &&
+	expect_filter_unneeded git status --porcelain -uno >actual &&
+	echo " M large.bin" >expect &&
+	test_cmp expect actual &&
+
+	# Git did not have to read the file to know that its size changed.
+	test_path_is_missing "$(object large.bin)" &&
+
+	pointer large.bin >expect &&
+	oid=$(git hash-object --no-filters expect) &&
+	expect_filter_unneeded git diff --full-index large.bin >actual &&
+	test_grep "^index $(git rev-parse :large.bin)\.\.$oid " actual &&
+	test_grep "^+$(sed -n 2p expect)" actual &&
+
+	test-tool genrandom other 2100000 >large.bin &&
+	expect_filter_unneeded git status --porcelain -uno >actual &&
+	echo " M large.bin" >expect &&
+	test_cmp expect actual &&
+
+	cp large.orig large.bin &&
+	expect_filter_unneeded git status --porcelain -uno >actual &&
+	test_must_be_empty actual
 '
 
 test_expect_success 'lfs.storage moves the store' '
@@ -121,12 +157,20 @@ test_expect_success 'settings only Git LFS understands' '
 		git -c filter.lfs.process="git-lfs filter-process --skip" \
 		checkout -- small.bin &&
 	expect_filter_needed git -c filter.lfs.useLfsStore=false \
-		checkout -- small.bin
+		checkout -- small.bin &&
+	rm -f lfs-started &&
+	git -c filter.lfs.required=false checkout -- small.bin &&
+	test_path_is_file lfs-started &&
+	rm small.bin
 '
 
 test_expect_success '.lfsconfig in the working tree, the index and HEAD' '
 	test_when_finished "git reset --soft objects && git reset --hard" &&
 	git tag objects &&
+
+	# "git commit" must not have to compare its content again.
+	test-tool chmtime =-60 large.bin &&
+	git add large.bin &&
 
 	# Git LFS decides what conflict markers and includes mean.
 	for content in "<<<<<<< HEAD" "[include]path=other"

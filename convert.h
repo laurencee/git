@@ -141,6 +141,12 @@ static inline int would_convert_to_git(struct index_state *istate,
 {
 	return convert_to_git(istate, path, NULL, 0, NULL, 0);
 }
+/*
+ * Return whether a file of this size cannot be the content of the Git LFS
+ * pointer in the blob. If unsure, return 0.
+ */
+int convert_lfs_size_differs(struct index_state *istate, const char *path,
+			     const struct object_id *oid, size_t size);
 /* Precondition: would_convert_to_git_filter_fd(path) == true */
 void convert_to_git_filter_fd(struct index_state *istate,
 			      const char *path, int fd,

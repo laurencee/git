@@ -623,6 +623,12 @@ int ie_modified(struct index_state *istate,
 	    !(S_ISREG(st->st_mode) && would_convert_to_git(istate, ce->name)))
 		return changed;
 
+	/* Reading a large file only to hash it is slow. */
+	if ((changed & DATA_CHANGED) && S_ISREG(ce->ce_mode) &&
+	    convert_lfs_size_differs(istate, ce->name, &ce->oid,
+				     xsize_t(st->st_size)))
+		return changed;
+
 	changed_fs = ce_modified_check_fs(istate, ce, st);
 	if (changed_fs)
 		return changed | changed_fs;

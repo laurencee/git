@@ -22,10 +22,10 @@
 /* Windows allows 32,767 characters for an environment variable. */
 #define REPO_INFO_MAX_LEN 30000
 
-/* How much of a file Git LFS examines to tell whether it is a pointer. */
-#define POINTER_MAX_LEN 1024
+#define CHUNK_LEN (1024 * 1024)
 
-#define CLEAN_CHUNK_LEN (1024 * 1024)
+/* Larger files are read twice if the store does not have them yet. */
+#define IN_MEMORY_LEN (64 * 1024 * 1024)
 
 struct content_hash {
 	struct git_hash_ctx ctx;
@@ -73,7 +73,7 @@ static void cng_update(void *hash, const char *buf, size_t len)
 
 static void cng_end(void *hash, unsigned char *out)
 {
-	if (out && BCryptFinishHash(hash, out, GIT_SHA256_RAWSZ, 0))
+	if (BCryptFinishHash(hash, out, GIT_SHA256_RAWSZ, 0))
 		die(_("could not hash the content of a Git LFS object"));
 	BCryptDestroyHash(hash);
 }
@@ -100,15 +100,12 @@ static void content_hash_update(struct content_hash *hash, const char *buf,
 		git_hash_update(&hash->ctx, buf, len);
 }
 
-/* Ends the hash. "out" may be NULL if the result is not needed. */
 static void content_hash_end(struct content_hash *hash, unsigned char *out)
 {
 	if (hash->cng)
 		cng_end(hash->cng, out);
-	else if (out)
-		git_hash_final(out, &hash->ctx);
 	else
-		git_hash_discard(&hash->ctx);
+		git_hash_final(out, &hash->ctx);
 }
 
 static int find_unsupported_setting(const char *var, const char *value UNUSED,
@@ -236,7 +233,7 @@ static int parse_pointer(const char *src, size_t len, const char **hex,
 	uintmax_t value = 0;
 	int ret;
 
-	if (len >= POINTER_MAX_LEN ||
+	if (len >= LFS_POINTER_MAX_LEN ||
 	    !skip_prefix_mem(p, len, POINTER_START, &p, &len) ||
 	    len <= GIT_SHA256_HEXSZ || hex_to_bytes(hash, p, sizeof(hash)))
 		return 0;
@@ -289,6 +286,14 @@ int lfs_store_lacks(struct repository *r, const char *src, size_t len)
 	return ret;
 }
 
+int lfs_store_pointer_size(struct repository *r, const char *src, size_t len,
+			   size_t *size)
+{
+	const char *hex;
+
+	return parse_pointer(src, len, &hex, size) && get_store(r);
+}
+
 int lfs_store_smudge(struct repository *r, const char *src, size_t len,
 		     struct strbuf *dst)
 {
@@ -323,7 +328,7 @@ done:
 /* Git LFS passes on pointers, and content that starts like one, unchanged. */
 static int may_be_pointer(const char *buf, size_t len)
 {
-	len = len < POINTER_MAX_LEN ? len : POINTER_MAX_LEN;
+	len = len < LFS_POINTER_MAX_LEN ? len : LFS_POINTER_MAX_LEN;
 	return memmem(buf, len, "git-lfs", 7) ||
 	       memmem(buf, len, "git-media", 9) ||
 	       memmem(buf, len, "hawser", 6);
@@ -341,33 +346,83 @@ static struct tempfile *create_object_file(struct repository *r,
 	return tmp;
 }
 
+static int hash_buffer(const char *buf, size_t len, unsigned char *hash)
+{
+	struct content_hash content_hash;
+
+	if (!len || may_be_pointer(buf, len))
+		return -1;
+
+	content_hash_init(&content_hash, len);
+	while (len) {
+		size_t n = len < CHUNK_LEN ? len : CHUNK_LEN;
+
+		content_hash_update(&content_hash, buf, n);
+		buf += n;
+		len -= n;
+	}
+	content_hash_end(&content_hash, hash);
+	return 0;
+}
+
+/* Also copies the content to "out" unless that is negative. */
+static int hash_fd(int fd, uintmax_t len, int out, unsigned char *hash)
+{
+	struct content_hash content_hash;
+	char *buf = xmalloc(CHUNK_LEN);
+	uintmax_t done = 0;
+	ssize_t n;
+
+	content_hash_init(&content_hash, len);
+	while ((n = read_in_full(fd, buf, CHUNK_LEN)) > 0) {
+		if ((!done && may_be_pointer(buf, n)) ||
+		    (out >= 0 && write_in_full(out, buf, n) < 0))
+			break;
+		content_hash_update(&content_hash, buf, n);
+		done += n;
+	}
+	free(buf);
+	content_hash_end(&content_hash, hash);
+	return n || done != len ? -1 : 0;
+}
+
 /* Returns 1 if the object is in the store, with the right size, at the end. */
 static int store_object(struct repository *r, const char *store,
-			struct tempfile **tmp, const char *buf, size_t len,
-			const char *hex, uintmax_t size)
+			const char *src, size_t len, int fd,
+			const unsigned char *hash)
 {
 	struct strbuf path = STRBUF_INIT;
+	struct tempfile *tmp = NULL;
+	unsigned char copied_hash[GIT_MAX_RAWSZ];
 	struct stat st;
 	int ret = 0;
 
-	object_path(&path, store, hex);
+	object_path(&path, store,
+		    hash_to_hex_algop(hash, &hash_algos[GIT_HASH_SHA256]));
 	if (!stat(path.buf, &st)) {
-		ret = S_ISREG(st.st_mode) && (uintmax_t)st.st_size == size;
+		ret = S_ISREG(st.st_mode) && (uintmax_t)st.st_size == len;
 		goto done;
 	}
 
-	if (!*tmp) {
-		*tmp = create_object_file(r, store);
-		if (!*tmp || write_in_full((*tmp)->fd, buf, len) < 0)
+	tmp = create_object_file(r, store);
+	if (!tmp)
+		goto done;
+	if (fd < 0) {
+		if (write_in_full(tmp->fd, src, len) < 0)
 			goto done;
+	} else if (lseek(fd, 0, SEEK_SET) < 0 ||
+		   hash_fd(fd, len, tmp->fd, copied_hash) ||
+		   memcmp(copied_hash, hash, GIT_SHA256_RAWSZ)) {
+		/* The file has changed since it was hashed. */
+		goto done;
 	}
-	ret = !close_tempfile_gently(*tmp) &&
+	ret = !close_tempfile_gently(tmp) &&
 	      !safe_create_leading_directories(r, path.buf) &&
-	      !rename_tempfile(tmp, path.buf) &&
+	      !rename_tempfile(&tmp, path.buf) &&
 	      !adjust_shared_perm(r, path.buf);
 
 done:
-	delete_tempfile(tmp);
+	delete_tempfile(&tmp);
 	strbuf_release(&path);
 	return ret;
 }
@@ -375,15 +430,11 @@ done:
 int lfs_store_clean(struct repository *r, const char *src, size_t len, int fd,
 		    struct strbuf *dst)
 {
-	const char *hex, *store = get_store(r);
+	const char *store = get_store(r);
 	unsigned char hash[GIT_MAX_RAWSZ];
-	struct tempfile *tmp = NULL;
-	struct content_hash content_hash;
+	int large_fd = -1, ret = 0;
 	char *buf = NULL;
-	uintmax_t size = 0;
 	struct stat st;
-	ssize_t n;
-	int hashing = 1, ret = 0;
 
 	if (!store)
 		return 0;
@@ -392,56 +443,37 @@ int lfs_store_clean(struct repository *r, const char *src, size_t len, int fd,
 		/* If Git LFS has to do it after all, it reads "fd" again. */
 		if (fstat(fd, &st) || !S_ISREG(st.st_mode))
 			return 0;
-		buf = xmalloc(CLEAN_CHUNK_LEN);
-	}
-	content_hash_init(&content_hash,
-			  fd >= 0 ? (uintmax_t)st.st_size : len);
-
-	/*
-	 * Most files fit in one chunk. They only need a temporary file if
-	 * the store does not have them yet.
-	 */
-	do {
-		if (fd >= 0) {
-			n = read_in_full(fd, buf, CLEAN_CHUNK_LEN);
+		len = xsize_t(st.st_size);
+		if (len < IN_MEMORY_LEN) {
+			/* The extra byte is for a file that has grown. */
+			buf = xmalloc(len + 1);
+			if (read_in_full(fd, buf, len + 1) != (ssize_t)len)
+				goto done;
 			src = buf;
 		} else {
-			n = len - size < CLEAN_CHUNK_LEN ? len - size :
-							   CLEAN_CHUNK_LEN;
-			src += size ? CLEAN_CHUNK_LEN : 0;
+			large_fd = fd;
 		}
-		if (n < 0 || (!size && (!n || may_be_pointer(src, n))))
-			goto done;
+	}
 
-		content_hash_update(&content_hash, src, n);
-		if (!tmp && n == CLEAN_CHUNK_LEN) {
-			tmp = create_object_file(r, store);
-			if (!tmp)
-				goto done;
-		}
-		if (tmp && write_in_full(tmp->fd, src, n) < 0)
-			goto done;
-		size += n;
-	} while (n == CLEAN_CHUNK_LEN);
+	/*
+	 * Hash the content before writing any of it, as the store often has
+	 * the object: "git diff" converts a modified file each time.
+	 */
+	if (large_fd < 0 ? hash_buffer(src, len, hash) :
+			   hash_fd(large_fd, len, -1, hash))
+		goto done;
 
-	content_hash_end(&content_hash, hash);
-	hashing = 0;
-	hex = hash_to_hex_algop(hash, &hash_algos[GIT_HASH_SHA256]);
-	ret = store_object(r, store, &tmp, src, n, hex, size);
+	ret = store_object(r, store, src, len, large_fd, hash);
 	if (ret) {
 		strbuf_reset(dst);
 		strbuf_addf(dst, POINTER_START "%s" POINTER_SIZE "%"PRIuMAX"\n",
-			    hex, size);
+			    hash_to_hex_algop(hash, &hash_algos[GIT_HASH_SHA256]),
+			    (uintmax_t)len);
 	}
 
 done:
-	if (hashing)
-		content_hash_end(&content_hash, NULL);
-	if (!ret) {
-		delete_tempfile(&tmp);
-		if (fd >= 0 && lseek(fd, 0, SEEK_SET) < 0)
-			die_errno(_("unable to rewind file for the filter"));
-	}
+	if (!ret && fd >= 0 && lseek(fd, 0, SEEK_SET) < 0)
+		die_errno(_("unable to rewind file for the filter"));
 	free(buf);
 	return ret;
 }
