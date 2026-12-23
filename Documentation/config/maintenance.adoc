@@ -9,6 +9,12 @@ maintenance.autoCheck::
 	to run, and do not start it if there is none. This saves the time to
 	start a process. Defaults to false.
 
+maintenance.autoCheckInterval::
+	The number of seconds for which commands trust that no task needs to
+	run, after `maintenance.autoCheck` found none. The check walks all
+	refs, which takes noticeable time in a repository with thousands of
+	them. Defaults to 0, which checks each time.
+
 maintenance.autoDetach::
 	Many Git commands trigger automatic maintenance after they have
 	written data into the repository. This boolean config option

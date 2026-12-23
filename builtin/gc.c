@@ -3107,20 +3107,44 @@ bool auto_maintenance_is_needed(struct repository *repo)
 {
 	struct maintenance_run_opts opts = MAINTENANCE_RUN_OPTS_INIT;
 	struct string_list selected_tasks = STRING_LIST_INIT_DUP;
-	struct gc_config cfg = GC_CONFIG_INIT;
-	int check = 0;
-	bool is_needed = true;
+	struct gc_config cfg;
+	int check = 0, interval = 0;
+	bool is_needed;
+	char *stamp = NULL;
 
 	repo_config_get_bool(repo, "maintenance.autocheck", &check);
-	if (check) {
-		gc_config(&cfg);
-		initialize_task_config(&opts, &selected_tasks);
-		/* The command may have used the flag that the tasks use. */
-		repo_clear_commit_marks(repo, SEEN);
-		is_needed = auto_task_is_needed(&opts, &cfg);
-		maintenance_run_opts_release(&opts);
+	if (!check)
+		return true;
+
+	repo_config_get_int(repo, "maintenance.autocheckinterval", &interval);
+	if (interval > 0) {
+		time_t now = time(NULL);
+		struct stat st;
+
+		stamp = repo_common_path(repo, "maintenance-checked");
+		if (!stat(stamp, &st) &&
+		    st.st_mtime <= now && now - st.st_mtime < interval) {
+			free(stamp);
+			return false;
+		}
 	}
+
+	cfg = (struct gc_config)GC_CONFIG_INIT;
+	gc_config(&cfg);
+	initialize_task_config(&opts, &selected_tasks);
+	/* The command may have used the flag that the tasks use. */
+	repo_clear_commit_marks(repo, SEEN);
+	is_needed = auto_task_is_needed(&opts, &cfg);
+	maintenance_run_opts_release(&opts);
 	gc_config_release(&cfg);
+
+	if (stamp && !is_needed && utime(stamp, NULL)) {
+		int fd = open(stamp, O_WRONLY | O_CREAT, 0666);
+
+		if (fd >= 0)
+			close(fd);
+	}
+	free(stamp);
 
 	return is_needed;
 }

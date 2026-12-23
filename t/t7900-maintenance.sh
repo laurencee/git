@@ -157,6 +157,22 @@ test_expect_success 'maintenance.autoCheck only starts maintenance if needed' '
 	test_grep ! "\"maintenance\"" trace
 '
 
+test_expect_success 'maintenance.autoCheckInterval delays the next check' '
+	test_when_finished "rm -rf interval trace" &&
+	git init interval &&
+	git -C interval config set maintenance.autoCheck true &&
+	git -C interval config set maintenance.autoCheckInterval 3600 &&
+	git -C interval commit --allow-empty -m 1 &&
+
+	git -C interval config set maintenance.commit-graph.auto -1 &&
+	GIT_TRACE2_EVENT="$(pwd)/trace" git -C interval commit --allow-empty -m 2 &&
+	test_grep ! "\"maintenance\"" trace &&
+
+	test-tool chmtime =-3601 interval/.git/maintenance-checked &&
+	GIT_TRACE2_EVENT="$(pwd)/trace" git -C interval commit --allow-empty -m 3 &&
+	test_grep "\"maintenance\"" trace
+'
+
 for cfg in maintenance.autoDetach gc.autoDetach
 do
 	test_expect_success "$cfg=true config option" '
