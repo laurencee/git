@@ -232,6 +232,7 @@ struct maintenance_run_opts {
 	size_t tasks_nr, tasks_alloc;
 	int auto_flag;
 	int detach;
+	int background_only;
 	int quiet;
 	enum schedule_priority schedule;
 };
@@ -1384,6 +1385,27 @@ enum auto_gc_hook_result {
 	AUTO_GC_HOOK_SKIP = 2,
 };
 
+/* Whether to run the task, after asking the hook once with "--auto". */
+static bool task_is_due(const struct maintenance_task *task,
+			struct repository *repo,
+			const struct maintenance_run_opts *opts,
+			struct gc_config *cfg,
+			enum auto_gc_hook_result *auto_gc_hook_result)
+{
+	if (!opts->auto_flag)
+		return true;
+	if (*auto_gc_hook_result == AUTO_GC_HOOK_SKIP)
+		return false;
+
+	if (!task->auto_condition || !task->auto_condition(cfg))
+		return false;
+
+	if (*auto_gc_hook_result == AUTO_GC_HOOK_UNDECIDED)
+		*auto_gc_hook_result = run_hooks(repo, "pre-auto-gc") ?
+			AUTO_GC_HOOK_SKIP : AUTO_GC_HOOK_RUN;
+	return *auto_gc_hook_result == AUTO_GC_HOOK_RUN;
+}
+
 static int maybe_run_task(const struct maintenance_task *task,
 			  struct repository *repo,
 			  struct maintenance_run_opts *opts,
@@ -1396,21 +1418,8 @@ static int maybe_run_task(const struct maintenance_task *task,
 	const char *region = foreground ? "maintenance foreground" : "maintenance";
 	int ret = 0;
 
-	if (!fn)
+	if (!fn || !task_is_due(task, repo, opts, cfg, auto_gc_hook_result))
 		return 0;
-	if (opts->auto_flag) {
-		if (*auto_gc_hook_result == AUTO_GC_HOOK_SKIP)
-			return 0;
-
-		if (!task->auto_condition || !task->auto_condition(cfg))
-			return 0;
-
-		if (*auto_gc_hook_result == AUTO_GC_HOOK_UNDECIDED)
-			*auto_gc_hook_result = run_hooks(repo, "pre-auto-gc") ?
-				AUTO_GC_HOOK_SKIP : AUTO_GC_HOOK_RUN;
-		if (*auto_gc_hook_result == AUTO_GC_HOOK_SKIP)
-			return 0;
-	}
 
 	trace2_region_enter(region, task->name, repo);
 	if (fn(opts, cfg)) {
@@ -1422,6 +1431,79 @@ static int maybe_run_task(const struct maintenance_task *task,
 	return ret;
 }
 
+#ifdef GIT_WINDOWS_NATIVE
+/*
+ * Killed processes, e.g. those in the background when the user logs off,
+ * leave locks behind that would make later runs fail. Windows does not delete
+ * the locks that running processes hold.
+ */
+static void delete_abandoned_locks(const char *objects_dir)
+{
+	static const char *const names[] = {
+		"maintenance",
+		"info/commit-graph",
+		"info/commit-graphs/commit-graph-chain",
+		"pack/multi-pack-index",
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(names); i++) {
+		char *path = xstrfmt("%s/%s" LOCK_SUFFIX, objects_dir, names[i]);
+
+		mingw_unlink(path, 0);
+		free(path);
+	}
+}
+#endif
+
+/* Without fork(), another process has to run the background tasks. */
+static int start_background_tasks(struct repository *r,
+				  const struct maintenance_run_opts *opts,
+				  struct gc_config *cfg,
+				  struct lock_file *lk,
+				  enum auto_gc_hook_result *auto_gc_hook_result)
+{
+	struct child_process child = CHILD_PROCESS_INIT;
+	char *git_dir = absolute_pathdup(r->commondir);
+	bool due = false;
+	int ret = 0;
+
+	strvec_pushl(&child.args, "maintenance", "run", "--background-only",
+		     "--quiet", NULL);
+	for (size_t i = 0; i < opts->tasks_nr; i++) {
+		const struct maintenance_task *task = &tasks[opts->tasks[i]];
+
+		if (!task->background)
+			continue;
+		strvec_pushf(&child.args, "--task=%s", task->name);
+		if (!due)
+			due = task_is_due(task, r, opts, cfg,
+					  auto_gc_hook_result);
+	}
+
+	if (opts->auto_flag)
+		strvec_push(&child.args, "--auto");
+
+	/* Windows cannot delete a worktree that a process runs in. */
+	child.dir = git_dir;
+	prepare_other_repo_env(&child.env, git_dir);
+	/* The user does not expect questions from the background. */
+	strvec_push(&child.env, "GIT_ASK_YESNO");
+	child.git_cmd = 1;
+	child.odb_to_close = r->objects;
+	child.no_stdin = 1;
+	child.no_stdout = 1;
+	child.no_stderr = 1;
+
+	/* Until here, the lock keeps commands in the hook from recursing. */
+	rollback_lock_file(lk);
+	if (due)
+		ret = start_command(&child);
+	else
+		child_process_clear(&child);
+	free(git_dir);
+	return ret;
+}
+
 static int maintenance_run_tasks(struct maintenance_run_opts *opts,
 				 struct gc_config *cfg)
 {
@@ -1429,8 +1511,12 @@ static int maintenance_run_tasks(struct maintenance_run_opts *opts,
 	struct lock_file lk;
 	struct repository *r = the_repository;
 	char *lock_path = xstrfmt("%s/maintenance", r->objects->source->path);
-	enum auto_gc_hook_result auto_gc_hook_result = AUTO_GC_HOOK_UNDECIDED;
+	enum auto_gc_hook_result auto_gc_hook_result = opts->background_only ?
+		AUTO_GC_HOOK_RUN : AUTO_GC_HOOK_UNDECIDED;
 
+#ifdef GIT_WINDOWS_NATIVE
+	delete_abandoned_locks(r->objects->source->path);
+#endif
 	if (repo_hold_lock_file_for_update(r, &lk, lock_path, LOCK_NO_DEREF) < 0) {
 		/*
 		 * Another maintenance command is running.
@@ -1447,16 +1533,25 @@ static int maintenance_run_tasks(struct maintenance_run_opts *opts,
 	}
 	free(lock_path);
 
-	for (size_t i = 0; i < opts->tasks_nr; i++)
+	for (size_t i = 0; !opts->background_only && i < opts->tasks_nr; i++)
 		if (maybe_run_task(&tasks[opts->tasks[i]], r, opts, cfg,
 				   TASK_PHASE_FOREGROUND, &auto_gc_hook_result))
 			result = 1;
 
-	/* Failure to daemonize is ok, we'll continue in foreground. */
 	if (opts->detach > 0) {
+		int not_daemonized;
+
 		trace2_region_enter("maintenance", "detach", the_repository);
-		daemonize();
+		not_daemonized = daemonize();
 		trace2_region_leave("maintenance", "detach", the_repository);
+		/* The other process would not use custom object directories. */
+		if (not_daemonized && !getenv(DB_ENVIRONMENT) &&
+		    !getenv(ALTERNATE_DB_ENVIRONMENT)) {
+			if (start_background_tasks(r, opts, cfg, &lk,
+						   &auto_gc_hook_result))
+				result = 1;
+			return result;
+		}
 	}
 
 	for (size_t i = 0; i < opts->tasks_nr; i++)
@@ -1684,6 +1779,8 @@ static int maintenance_run(int argc, const char **argv, const char *prefix,
 			 N_("run tasks based on the state of the repository")),
 		OPT_BOOL(0, "detach", &opts.detach,
 			 N_("perform maintenance in the background")),
+		OPT_HIDDEN_BOOL(0, "background-only", &opts.background_only,
+				N_("run the tasks that another process left")),
 		OPT_CALLBACK(0, "schedule", &opts.schedule, N_("frequency"),
 			     N_("run tasks based on frequency"),
 			     maintenance_opt_schedule),
@@ -1714,6 +1811,12 @@ static int maintenance_run(int argc, const char **argv, const char *prefix,
 	if (argc != 0)
 		usage_with_options(builtin_maintenance_run_usage,
 				   builtin_maintenance_run_options);
+
+#ifdef GIT_WINDOWS_NATIVE
+	/* Closing the console would end this process. */
+	if (opts.background_only)
+		FreeConsole();
+#endif
 
 	ret = maintenance_run_tasks(&opts, &cfg);
 

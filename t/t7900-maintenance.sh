@@ -405,12 +405,10 @@ test_expect_success 'loose-objects task' '
 	# Repack everything so we know the state of the object dir
 	git repack -adk &&
 
-	# Hack to stop maintenance from running during "git commit"
-	echo in use >.git/objects/maintenance.lock &&
+	test_config maintenance.auto false &&
 
 	# Assuming that "git commit" creates at least one loose object
 	test_commit create-loose-object &&
-	rm .git/objects/maintenance.lock &&
 
 	ls .git/objects >obj-dir-before &&
 	test_file_not_empty obj-dir-before &&
@@ -1850,8 +1848,23 @@ test_expect_success PIPE '--detach holds maintenance lock until daemonized child
 	)
 '
 
+retry_for_10_seconds () {
+	for i in $(test_seq 100)
+	do
+		"$@" 2>/dev/null && return 0
+		sleep 0.1
+	done
+	return 1
+}
+
+# On Windows, no file descriptor shows when the background process is done.
+background_task_is_done () {
+	ls .git/objects/pack/*.pack &&
+	! test -e .git/objects/maintenance.lock
+}
+
 test_expect_success '--detach causes maintenance to run in background' '
-	test_when_finished "rm -rf repo" &&
+	test_when_finished "retry_for_10_seconds rm -rf repo" &&
 	git init repo &&
 	(
 		cd repo &&
@@ -1868,7 +1881,67 @@ test_expect_success '--detach causes maintenance to run in background' '
 		# is done, too.
 		does_not_matter=$(GIT_TRACE2_EVENT="$(pwd)/trace.txt" \
 			git maintenance run --detach 9>&1) &&
-		test_region maintenance detach trace.txt
+		test_region maintenance detach trace.txt &&
+		retry_for_10_seconds background_task_is_done
+	)
+'
+
+test_expect_success MINGW '--detach leaves only due tasks to another process' '
+	test_when_finished "retry_for_10_seconds rm -rf repo" &&
+	git init repo &&
+	(
+		cd repo &&
+
+		test_commit something &&
+		git config set maintenance.loose-objects.auto 100 &&
+		GIT_TRACE2_EVENT="$(pwd)/not-due.txt" git maintenance run \
+			--auto --quiet --detach --task=loose-objects &&
+		test_grep ! "background-only" not-due.txt &&
+
+		write_script .git/hooks/pre-auto-gc <<-\EOF &&
+		out="$(git rev-parse --git-common-dir)/../hook.txt"
+		echo ran >>"$out"
+		test $(wc -l <"$out") -gt 3 ||
+		git maintenance run --auto --detach --task=loose-objects
+		EOF
+		git config set maintenance.loose-objects.auto 1 &&
+		git worktree add worktree &&
+		GIT_TRACE2_EVENT="$(pwd)/due.txt" git -C worktree maintenance run \
+			--auto --quiet --detach --task=loose-objects &&
+		git worktree remove worktree &&
+		test_subcommand git maintenance run --background-only --quiet \
+			--task=loose-objects --auto <due.txt &&
+		retry_for_10_seconds background_task_is_done &&
+		test_line_count = 1 hook.txt
+	)
+'
+
+test_expect_success MINGW 'maintenance only takes over a lock that is not in use' '
+	test_when_finished "rm -rf repo" &&
+	git init repo &&
+	(
+		cd repo &&
+
+		test_commit something &&
+		mkdir -p .git/objects/info/commit-graphs &&
+		for lock in maintenance info/commit-graph \
+			info/commit-graphs/commit-graph-chain pack/multi-pack-index
+		do
+			>.git/objects/$lock.lock || return 1
+		done &&
+		git maintenance run --task=loose-objects &&
+		find .git/objects -name "*.lock" >locks &&
+		test_must_be_empty locks &&
+		ls .git/objects/pack/*.pack &&
+
+		git config set maintenance.auto false &&
+		test_commit another &&
+		git config set maintenance.loose-objects.auto 1 &&
+		write_script .git/hooks/pre-auto-gc <<-\EOF &&
+		git maintenance run --no-quiet --task=loose-objects 2>in-use.txt
+		EOF
+		git maintenance run --auto --task=loose-objects &&
+		test_grep "skipping maintenance" in-use.txt
 	)
 '
 

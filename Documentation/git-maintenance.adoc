@@ -243,7 +243,8 @@ frequently as intended. Each `git maintenance run` command takes a lock on
 the repository's object database, and this prevents other concurrent
 `git maintenance run` commands from running on the same repository. Without
 this safeguard, competing processes could leave the repository in an
-unpredictable state.
+unpredictable state. On Windows, a lock file that no running process holds
+open is deleted.
 
 The background maintenance schedule runs `git maintenance run` processes
 on an hourly basis. Each run executes the "hourly" tasks. At midnight,
