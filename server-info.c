@@ -324,7 +324,8 @@ static void free_pack_info(void)
 	int i;
 	for (i = 0; i < num_pack; i++)
 		free(info[i]);
-	free(info);
+	FREE_AND_NULL(info);
+	num_pack = 0;
 }
 
 static int write_pack_info_file(struct update_info_ctx *uic)

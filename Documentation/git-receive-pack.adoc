@@ -254,6 +254,139 @@ replaces the report sent to the client, which allows the hook to rewrite
 the outcomes or abort the push completely. See linkgit:githooks[5] for
 the full protocol description.
 
+HOOK PIPE
+---------
+
+A server that starts `git receive-pack` can answer the `pre-receive`,
+`update` and `post-receive` hooks itself over a pair of pipes, which avoids
+starting a program for each of them. To do so, it lets `git receive-pack`
+inherit one end of each pipe and sets two environment variables, which must
+be set together:
+
+`GIT_RECEIVE_HOOK_PIPE`::
+	The end that `git receive-pack` reads from and the end that it writes
+	to, as two decimal numbers separated by a comma. They are handles on
+	Windows, and file descriptors above 2 elsewhere. The pipes must be
+	blocking.
+
+`GIT_RECEIVE_HOOK_PIPE_HOOKS`::
+	The hooks to ask the server about, separated by spaces.
+
+If the server also sets `GIT_RECEIVE_HOOK_PIPE_COMMANDS` to `1`, it can have
+`git receive-pack` change the repository during `post-receive`, as described
+below.
+
+The server must close its own copies of these two ends once
+`git receive-pack` has started. It must start the program itself and not a
+wrapper, which would keep copies of them. `git receive-pack` does not pass
+the pipes or the variables on to the programs that it starts. It closes the
+pipes when it exits.
+
+A hook is still only called if its file exists in the hooks directory. The
+server is not asked, and all the hooks for the event run as usual, if
+`core.hooksPath` is set or if there are configured hooks for the event. The
+file itself is not looked at: if it does more than the server would do, the
+server has to leave the hook out of the list or answer `fallback`.
+
+Both sides send packets in the pkt-line format (see
+linkgit:gitprotocol-common[5]), without a newline at the end. For each hook,
+`git receive-pack` sends these packets, followed by a flush packet:
+
+`hook <name>`::
+	The name of the hook.
+
+`env <variable>=<value>`::
+	One for each environment variable that `git receive-pack` sets for
+	the hook, such as the push options and the location of the
+	quarantined objects. There are none for `update`.
+
+`ref <old-oid> <new-oid> <refname>`::
+	One for each ref that the hook is called for. The `update` hook is
+	called for one ref at a time.
+
+`commands <command>...`::
+	The commands that the server can use during this hook, separated by
+	spaces. This is only sent for `post-receive`, and only if
+	`GIT_RECEIVE_HOOK_PIPE_COMMANDS` is `1`.
+
+There is one request at a time, and the next one comes only after the answer
+to the last. As with programs, a hook is not called if there is nothing to
+call it for, and `post-receive` is only given the refs that were updated.
+The server reads the whole request before it answers. If it does not know a
+packet, it should answer `error`. If a line is too long for a packet, the file
+in the hooks directory is run instead.
+
+The server can first send any number of these packets:
+
+`message <text>`::
+	Show the text to the user who is pushing, as the hook's own output
+	would be. It is passed on as it is, so it has to contain any newlines
+	that are wanted.
+
+`keepalive`::
+	Keep the connection to the client from timing out. `git receive-pack`
+	does not do this by itself while it waits for the server, so the
+	server should send this at least as often as `receive.keepAlive`
+	says while a hook takes long.
+
+`info <object>`::
+	Look up an object by its full object ID, or by the full name of a ref,
+	which starts with `refs/`. Refs are read at that moment, and
+	`pre-receive` can see the quarantined objects. Replacement refs (see
+	linkgit:git-replace[1]) are not applied. The answer is one of these
+	packets:
++
+--
+`object <oid> <type> <size>`;;
+	The object that was found. Tags are not peeled.
+`missing`;;
+	There is no such object or ref.
+`failed`;;
+	It is not known whether it exists, or it cannot be read, or the name
+	has another form.
+--
+
+`contents <object>`::
+	The same, but an `object` packet is followed by the contents, in as
+	many packets as they need. They are exactly `<size>` bytes long, and
+	nothing marks their end. An empty object has no such packets. The
+	object is read into memory as a whole.
+
+If the request had a `commands` packet, the server can also send these. Each is
+answered with `done`, or with `failed` if it did not succeed, once it is
+finished. A failure does not end the hook. Details of it go to the standard
+error of `git receive-pack`:
+
+`update-server-info`::
+	Do what linkgit:git-update-server-info[1] does without `--force`.
+
+`set-head <refname>`::
+	Do what `git symbolic-ref HEAD <refname>` does. This runs the
+	`reference-transaction` hook and adds to an existing reflog of `HEAD`
+	even if `HEAD` points to that ref already. The ref must be a branch
+	with its full name, which starts with `refs/heads/`.
+
+The server must read the answer to each of these packets completely before it
+sends anything else. It ends its own answer with one of these packets,
+followed by a flush packet:
+
+`ok`::
+	Accept, like a hook that exits with zero.
+
+`error`::
+	Decline, like a hook that exits with another status. This has no
+	effect for `post-receive`.
+
+`fallback`::
+	Run the file in the hooks directory after all. This must be the first
+	packet of the answer.
+
+With any other answer, or if a pipe is closed, the hook counts as declined and
+so do those that would be asked about after it. The exception is
+`post-receive`: if the pipes failed before it, the file in the hooks directory
+is run, as some refs may have been updated.
+
+
 QUARANTINE ENVIRONMENT
 ----------------------
 

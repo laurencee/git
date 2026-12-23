@@ -479,6 +479,7 @@ libgit_sources = [
   'read-cache.c',
   'rebase-interactive.c',
   'rebase.c',
+  'receive-hook-pipe.c',
   'ref-filter.c',
   'reflog-walk.c',
   'reflog.c',

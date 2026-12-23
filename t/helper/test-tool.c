@@ -68,6 +68,7 @@ static struct test_cmd cmds[] = {
 	{ "read-cache", cmd__read_cache },
 	{ "read-graph", cmd__read_graph },
 	{ "read-midx", cmd__read_midx },
+	{ "receive-hook-pipe", cmd__receive_hook_pipe },
 	{ "ref-store", cmd__ref_store },
 	{ "rot13-filter", cmd__rot13_filter },
 	{ "regex", cmd__regex },

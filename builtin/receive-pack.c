@@ -25,6 +25,7 @@
 #include "parse-options.h"
 #include "pkt-line.h"
 #include "protocol.h"
+#include "receive-hook-pipe.h"
 #include "refs.h"
 #include "remote.h"
 #include "run-command.h"
@@ -831,9 +832,9 @@ struct receive_hook_feed_state {
 	struct strbuf buf;
 };
 
-static int feed_receive_hook_cb(int hook_stdin_fd, void *pp_cb UNUSED, void *pp_task_cb)
+/* Put the next line for the hook in "state->buf". Returns 0 if none is left. */
+static int next_receive_hook_line(struct receive_hook_feed_state *state)
 {
-	struct receive_hook_feed_state *state = pp_task_cb;
 	struct command *cmd = state->cmd;
 
 	strbuf_reset(&state->buf);
@@ -843,7 +844,7 @@ static int feed_receive_hook_cb(int hook_stdin_fd, void *pp_cb UNUSED, void *pp_
 		cmd = cmd->next;
 
 	if (!cmd)
-		return 1;  /* no more commands left */
+		return 0;  /* no more commands left */
 
 	if (!state->report)
 		state->report = cmd->report;
@@ -872,6 +873,15 @@ static int feed_receive_hook_cb(int hook_stdin_fd, void *pp_cb UNUSED, void *pp_
 	}
 
 	state->cmd = cmd;
+	return 1;
+}
+
+static int feed_receive_hook_cb(int hook_stdin_fd, void *pp_cb UNUSED, void *pp_task_cb)
+{
+	struct receive_hook_feed_state *state = pp_task_cb;
+
+	if (!next_receive_hook_line(state))
+		return 1;
 
 	if (state->buf.len > 0) {
 		int ret = write_in_full(hook_stdin_fd, state->buf.buf, state->buf.len);
@@ -906,6 +916,93 @@ static void receive_hook_feed_state_free(void *data)
 		return;
 	strbuf_release(&d->buf);
 	free(d);
+}
+
+/*
+ * The answer of the server matters even if the client is gone, so these ignore
+ * errors, and receive_hook_pipe_run() ignores SIGPIPE.
+ */
+static void send_hook_message(const char *data, size_t len)
+{
+	struct strbuf buf = STRBUF_INIT;
+
+	if (!use_sideband) {
+		write_in_full(2, data, len);
+		return;
+	}
+
+	while (len) {
+		size_t n = use_sideband - 5;
+
+		if (n > len)
+			n = len;
+		strbuf_reset(&buf);
+		strbuf_addf(&buf, "%04x\2", (unsigned int)n + 5);
+		strbuf_add(&buf, data, n);
+		write_in_full(1, buf.buf, buf.len);
+		data += n;
+		len -= n;
+	}
+	strbuf_release(&buf);
+}
+
+static void send_hook_keepalive(void)
+{
+	static const char buf[] = "0005\1";
+
+	if (use_sideband && keepalive_in_sec > 0)
+		write_in_full(1, buf, sizeof(buf) - 1);
+}
+
+static const struct receive_hook_pipe_output hook_pipe_output = {
+	.message = send_hook_message,
+	.keepalive = send_hook_keepalive,
+};
+
+static enum receive_hook_pipe_result
+run_piped_receive_hook(const char *hook_name, const struct strvec *env,
+		       struct receive_hook_feed_state state)
+{
+	struct strbuf request = STRBUF_INIT;
+	/* Lines that are too long for the pipe are left to the hook's file. */
+	enum receive_hook_pipe_result ret = RECEIVE_HOOK_PIPE_FALLBACK;
+
+	receive_hook_pipe_add(&request, "hook", hook_name);
+	for (size_t i = 0; i < env->nr; i++)
+		if (strchr(env->v[i], '=') &&
+		    receive_hook_pipe_add(&request, "env", env->v[i]))
+			goto cleanup;
+
+	while (next_receive_hook_line(&state)) {
+		strbuf_trim_trailing_newline(&state.buf);
+		if (receive_hook_pipe_add(&request, "ref", state.buf.buf))
+			goto cleanup;
+	}
+
+	ret = receive_hook_pipe_run(the_repository, hook_name, &request,
+				    &hook_pipe_output);
+
+cleanup:
+	strbuf_release(&state.buf);
+	strbuf_release(&request);
+	return ret;
+}
+
+static enum receive_hook_pipe_result run_piped_update_hook(struct command *cmd)
+{
+	struct strbuf line = STRBUF_INIT, request = STRBUF_INIT;
+	enum receive_hook_pipe_result ret = RECEIVE_HOOK_PIPE_FALLBACK;
+
+	strbuf_addf(&line, "%s %s %s", oid_to_hex(&cmd->old_oid),
+		    oid_to_hex(&cmd->new_oid), cmd->ref_name);
+	receive_hook_pipe_add(&request, "hook", "update");
+	if (!receive_hook_pipe_add(&request, "ref", line.buf))
+		ret = receive_hook_pipe_run(the_repository, "update",
+					    &request, &hook_pipe_output);
+
+	strbuf_release(&line);
+	strbuf_release(&request);
+	return ret;
 }
 
 static int run_receive_hook(struct command *commands,
@@ -950,6 +1047,17 @@ static int run_receive_hook(struct command *commands,
 
 	prepare_push_cert_sha1(&opt);
 
+	if (receive_hook_pipe_handles(the_repository, hook_name)) {
+		enum receive_hook_pipe_result result =
+			run_piped_receive_hook(hook_name, &opt.env,
+					       feed_init_state);
+
+		if (result != RECEIVE_HOOK_PIPE_FALLBACK) {
+			strvec_clear(&opt.env);
+			return result != RECEIVE_HOOK_PIPE_OK;
+		}
+	}
+
 	prepare_sideband_async(&sideband_async, &saved_stderr, &sideband_async_started);
 
 	/* set up stdin callback */
@@ -976,6 +1084,13 @@ static int run_update_hook(struct command *cmd)
 
 	if (!hook_exists(the_repository, hook_name))
 		return 0;
+
+	if (receive_hook_pipe_handles(the_repository, hook_name)) {
+		enum receive_hook_pipe_result result = run_piped_update_hook(cmd);
+
+		if (result != RECEIVE_HOOK_PIPE_FALLBACK)
+			return result != RECEIVE_HOOK_PIPE_OK;
+	}
 
 	strvec_pushl(&opt.args,
 		     cmd->ref_name,
@@ -2578,6 +2693,7 @@ int cmd_receive_pack(int argc,
 		die("'%s' does not appear to be a git repository", service_dir);
 
 	repo_config(the_repository, receive_pack_config, NULL);
+	receive_hook_pipe_init();
 	if (cert_nonce_seed)
 		push_cert_nonce = prepare_push_cert_nonce(service_dir, time(NULL));
 

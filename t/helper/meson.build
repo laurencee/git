@@ -54,6 +54,7 @@ test_tool_sources = [
   'test-read-cache.c',
   'test-read-graph.c',
   'test-read-midx.c',
+  'test-receive-hook-pipe.c',
   'test-ref-store.c',
   'test-reftable.c',
   'test-regex.c',
