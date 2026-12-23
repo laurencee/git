@@ -3147,6 +3147,12 @@ char *mingw_strerror(int errnum)
 #undef gethostname
 int mingw_gethostname(char *name, int namelen)
 {
+	DWORD size = namelen;
+
+	/* The same name, without loading Winsock and its name providers. */
+	if (GetComputerNameExA(ComputerNamePhysicalDnsHostname, name, &size))
+		return 0;
+
 	ensure_socket_initialization();
 	WINSOCK_RETURN(gethostname(name, namelen));
 }
