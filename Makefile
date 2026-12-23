@@ -493,6 +493,10 @@ include shared.mak
 # Define LIBPCREDIR=/foo/bar if your PCRE header and library files are
 # in /foo/bar/include and /foo/bar/lib directories.
 #
+# Define STATIC_EXTLIBS to link the external libraries statically, except for
+# libcurl. This needs GCC or Clang with a GNU linker. On Windows, programs start
+# faster without DLLs to load, and "git.exe" can run from any directory.
+#
 # == Optional Rust support ==
 #
 # Define NO_RUST if you want to disable features and subsystems written in Rust
@@ -2589,7 +2593,14 @@ endif
 #
 # where we use it as a dependency. Since we also pull object files
 # from the dependency list, that would make each entry appear twice.
-LIBS = $(filter-out %.o, $(GITLIBS)) $(EXTLIBS)
+ifdef STATIC_EXTLIBS
+	BASIC_CFLAGS += -DPCRE2_STATIC
+	EXPAT_LIBEXPAT := -Wl,-Bstatic $(EXPAT_LIBEXPAT) -Wl,-Bdynamic
+	LIBS = $(filter-out %.o, $(GITLIBS)) \
+		-Wl,-Bstatic $(EXTLIBS) -Wl,-Bdynamic
+else
+	LIBS = $(filter-out %.o, $(GITLIBS)) $(EXTLIBS)
+endif
 
 BASIC_CFLAGS += $(COMPAT_CFLAGS)
 LIB_OBJS += $(COMPAT_OBJS)

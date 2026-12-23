@@ -23,7 +23,25 @@
 #include "odb.h"
 #include "tempfile.h"
 #include "date.h"
+#include "dir.h"
+#include "exec-cmd.h"
 #include "trace2.h"
+
+#if defined(GIT_WINDOWS_NATIVE) && defined(CURL_STATICLIB)
+#include <openssl/comp.h>
+
+/*
+ * Replace the zlib support of a static OpenSSL. While initializing, it would
+ * search PATH for a zlib DLL and load it for TLS compression, which is never
+ * used.
+ */
+COMP_METHOD *COMP_zlib(void) { return NULL; }
+COMP_METHOD *COMP_zlib_oneshot(void) { return NULL; }
+const BIO_METHOD *BIO_f_zlib(void);
+const BIO_METHOD *BIO_f_zlib(void) { return NULL; }
+void ossl_comp_zlib_cleanup(void);
+void ossl_comp_zlib_cleanup(void) { }
+#endif
 
 static struct trace_key trace_curl = TRACE_KEY_INIT(CURL);
 static int trace_curl_data = 1;
@@ -1491,6 +1509,29 @@ static void set_long_from_env(long *var, const char *envname)
 	}
 }
 
+#ifdef GIT_WINDOWS_NATIVE
+/*
+ * A libcurl that is linked statically does not know where Git is installed,
+ * so tell it where the certificates for OpenSSL are.
+ */
+static void set_default_ca_bundle(void)
+{
+	char *bundle;
+
+	if (http_ssl_backend && strcasecmp(http_ssl_backend, "openssl"))
+		return;
+
+	bundle = system_path("etc/ssl/certs/ca-bundle.crt");
+	if (file_exists(bundle)) {
+		if (!ssl_cainfo)
+			ssl_cainfo = xstrdup(bundle);
+		if (!http_proxy_ssl_ca_info)
+			http_proxy_ssl_ca_info = xstrdup(bundle);
+	}
+	free(bundle);
+}
+#endif
+
 void http_init(struct remote *remote, const char *url, int proactive_auth)
 {
 	char *normalized_url;
@@ -1592,6 +1633,10 @@ void http_init(struct remote *remote, const char *url, int proactive_auth)
 	set_from_env(&http_proxy_ssl_cert, "GIT_PROXY_SSL_CERT");
 	set_from_env(&http_proxy_ssl_key, "GIT_PROXY_SSL_KEY");
 	set_from_env(&http_proxy_ssl_ca_info, "GIT_PROXY_SSL_CAINFO");
+
+#ifdef GIT_WINDOWS_NATIVE
+	set_default_ca_bundle();
+#endif
 
 	if (getenv("GIT_PROXY_SSL_CERT_PASSWORD_PROTECTED"))
 		proxy_ssl_cert_password_required = 1;
