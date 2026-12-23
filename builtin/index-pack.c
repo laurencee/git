@@ -1104,6 +1104,12 @@ static int compare_ref_delta_entry(const void *a, const void *b)
 	return oidcmp(&delta_a->oid, &delta_b->oid);
 }
 
+/*
+ * The contents of the base that fix_unresolved_deltas() has just appended. Its
+ * bytes may not be in the pack file yet.
+ */
+static void *appended_base_data;
+
 static void *threaded_second_pass(void *data)
 {
 	if (data)
@@ -1197,7 +1203,13 @@ static void *threaded_second_pass(void *data)
 					 * have access to this object's data while
 					 * outside the work mutex.
 					 */
-					child->data = get_data_from_pack(child_obj);
+					if (appended_base_data) {
+						child->data = appended_base_data;
+						child->retain_data = 1;
+						appended_base_data = NULL;
+					} else {
+						child->data = get_data_from_pack(child_obj);
+					}
 					child->size = child_obj->size;
 				}
 			}
@@ -1441,7 +1453,8 @@ static int write_compressed(struct hashfile *f, void *in, unsigned int size)
 
 static struct object_entry *append_obj_to_pack(struct hashfile *f,
 			       const unsigned char *sha1, void *buf,
-			       unsigned long size, enum object_type type)
+			       unsigned long size, enum object_type type,
+			       const struct strbuf *deflated)
 {
 	struct object_entry *obj = &objects[nr_objects++];
 	unsigned char header[10];
@@ -1462,9 +1475,13 @@ static struct object_entry *append_obj_to_pack(struct hashfile *f,
 	obj[0].type = type;
 	obj[0].real_type = type;
 	obj[1].idx.offset = obj[0].idx.offset + n;
-	obj[1].idx.offset += write_compressed(f, buf, size);
+	if (deflated->len) {
+		hashwrite(f, deflated->buf, deflated->len);
+		obj[1].idx.offset += deflated->len;
+	} else {
+		obj[1].idx.offset += write_compressed(f, buf, size);
+	}
 	obj[0].idx.crc32 = crc32_end(f);
-	hashflush(f);
 	oidread(&obj->idx.oid, sha1, the_repository->hash_algo);
 	return obj;
 }
@@ -1476,8 +1493,62 @@ static int delta_pos_compare(const void *_a, const void *_b)
 	return a->obj_no - b->obj_no;
 }
 
+/*
+ * Read an object together with its compressed bytes, which can be copied to
+ * another pack. Returns NULL unless a pack stores the object whole.
+ */
+static void *read_whole_packed_object(const struct object_id *oid,
+				      enum object_type *type, size_t *size,
+				      struct strbuf *deflated)
+{
+	struct odb_source_info source = { 0 };
+	struct object_info oi = OBJECT_INFO_INIT;
+	struct pack_window *w_curs = NULL;
+	git_zstream stream = { 0 };
+	struct packed_git *p;
+	unsigned char *buf;
+	off_t pos;
+	int status;
+
+	oi.source_infop = &source;
+	if (odb_read_object_info_extended(the_repository->objects, oid, &oi, 0) < 0 ||
+	    source.source->type != ODB_SOURCE_PACKED)
+		return NULL;
+
+	p = source.u.packed.pack;
+	pos = source.u.packed.offset;
+	*type = unpack_object_header(p, &w_curs, &pos, size);
+	if (*type < OBJ_COMMIT || *type > OBJ_TAG) {
+		unuse_pack(&w_curs);
+		return NULL;
+	}
+
+	buf = xmallocz(*size);
+	git_inflate_init(&stream);
+	stream.next_out = buf;
+	stream.avail_out = *size + 1;
+	do {
+		unsigned char *in = use_pack(p, &w_curs, pos, &stream.avail_in);
+
+		stream.next_in = in;
+		status = git_inflate(&stream, Z_FINISH);
+		strbuf_add(deflated, in, stream.next_in - in);
+		pos += stream.next_in - in;
+	} while (stream.avail_out && (status == Z_OK || status == Z_BUF_ERROR));
+	git_inflate_end(&stream);
+	unuse_pack(&w_curs);
+
+	if (status != Z_STREAM_END || stream.total_out != *size) {
+		strbuf_reset(deflated);
+		free(buf);
+		return NULL;
+	}
+	return buf;
+}
+
 static void fix_unresolved_deltas(struct hashfile *f)
 {
+	struct strbuf deflated = STRBUF_INIT;
 	struct ref_delta_entry **sorted_by_pos;
 	int i;
 
@@ -1522,8 +1593,11 @@ static void fix_unresolved_deltas(struct hashfile *f)
 
 		if (objects[d->obj_no].real_type != OBJ_REF_DELTA)
 			continue;
-		data = odb_read_object(the_repository->objects, &d->oid,
-				       &type, &size);
+		strbuf_reset(&deflated);
+		data = read_whole_packed_object(&d->oid, &type, &size, &deflated);
+		if (!data)
+			data = odb_read_object(the_repository->objects, &d->oid,
+					       &type, &size);
 		if (!data)
 			continue;
 
@@ -1536,13 +1610,14 @@ static void fix_unresolved_deltas(struct hashfile *f)
 		 * threaded_second_pass() (which will pick up the added
 		 * object).
 		 */
-		append_obj_to_pack(f, d->oid.hash, data, size, type);
-		free(data);
+		append_obj_to_pack(f, d->oid.hash, data, size, type, &deflated);
+		appended_base_data = data;
 		threaded_second_pass(NULL);
 
 		display_progress(progress, nr_resolved_deltas);
 	}
 	free(sorted_by_pos);
+	strbuf_release(&deflated);
 }
 
 static const char *derive_filename(const char *pack_name, const char *strip,

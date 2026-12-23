@@ -1412,7 +1412,7 @@ static unsigned int get_unpack_limit(struct repository *repo,
  * With more objects than this, the time to start index-pack does not matter,
  * and its threads can help.
  */
-#define IN_PROCESS_MAX_OBJECTS 200
+#define IN_PROCESS_MAX_OBJECTS 2000
 
 static int odb_transaction_files_write_pack(struct odb_transaction *base,
 					    int pack_fd, struct strbuf *err_msg,

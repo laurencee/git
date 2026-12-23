@@ -766,4 +766,30 @@ test_expect_success '--path-walk thin pack' '
 	git -C server index-pack --fix-thin --stdin <out.pack
 '
 
+test_expect_success 'index-pack --fix-thin copies the stored bytes of a whole base' '
+	test_when_finished "rm -rf thin-src thin-dst" &&
+	git init thin-src &&
+	test_seq 5000 >thin-src/file &&
+	git -C thin-src add file &&
+	git -C thin-src commit -m base &&
+	git -C thin-src -c pack.compression=9 repack -adF &&
+	git clone --bare --no-local thin-src thin-dst &&
+	echo more >>thin-src/file &&
+	git -C thin-src commit -am next &&
+
+	base=$(git -C thin-src rev-parse HEAD^:file) &&
+	next=$(git -C thin-src rev-parse HEAD) &&
+	printf "%s\n^%s\n" HEAD HEAD^ >in &&
+	git -C thin-src pack-objects --thin --stdout --revs <in >thin.pack &&
+	pack=$(git -C thin-dst -c core.looseCompression=0 \
+		index-pack --fix-thin --stdin --strict <thin.pack | cut -f2) &&
+
+	git -C thin-dst verify-pack -v objects/pack/pack-$pack.idx >objects &&
+	echo "$base" | git -C thin-src cat-file \
+		--batch-check="%(objectname) blob %(objectsize) %(objectsize:disk)" >expect &&
+	awk -v base="$base" "\$1 == base { print \$1, \$2, \$3, \$4 }" objects >actual &&
+	test_cmp expect actual &&
+	git -C thin-dst fsck --strict $next
+'
+
 test_done
