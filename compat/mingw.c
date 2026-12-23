@@ -4773,6 +4773,16 @@ int wmain(int argc, const wchar_t **wargv)
 	return exit_status;
 }
 
+void mingw_exit(int code)
+{
+	/*
+	 * This is what exit() does, except that exit() also loads two DLLs to
+	 * find out whether an app package wants the process to end differently.
+	 */
+	_cexit();
+	ExitProcess(code);
+}
+
 int uname(struct utsname *buf)
 {
 	unsigned v = (unsigned)GetVersion();

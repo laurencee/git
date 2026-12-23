@@ -421,4 +421,18 @@ test_expect_success 'shell builtins and syntax still run through a shell' '
 	test_grep "start_command: .*sh.* -c " trace
 '
 
+test_lazy_prereq LAZY_IMPORTS '
+	test_have_prereq MINGW &&
+	test x86_64 = "$(uname -m)"
+'
+
+# Import tables have these names in upper case. The names that Git loads the
+# DLLs by at run time are in lower case.
+test_expect_success LAZY_IMPORTS 'Git does not load rarely needed DLLs at start' '
+	for dll in ADVAPI32 USERENV WS2_32
+	do
+		test_grep ! -a "$dll\.dll" "$GIT_BUILD_DIR/git$X" || return 1
+	done
+'
+
 test_done
