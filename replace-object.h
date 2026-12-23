@@ -60,4 +60,10 @@ static inline const struct object_id *lookup_replace_object(struct repository *r
  */
 void disable_replace_refs(void);
 
+/*
+ * Set whether replacement refs may be respected process-wide, and return the
+ * previous setting.
+ */
+int swap_read_replace_refs(int value);
+
 #endif /* REPLACE_OBJECT_H */

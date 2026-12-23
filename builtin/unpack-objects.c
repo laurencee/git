@@ -23,6 +23,7 @@
 #include "packfile.h"
 
 static int dry_run, quiet, recover, has_errors, strict;
+static int input_fd;
 static const char unpack_usage[] = "git unpack-objects [-n] [-q] [-r] [--strict]";
 
 static unsigned char buffer[DEFAULT_IO_BUFFER_SIZE];
@@ -76,7 +77,7 @@ static void *fill(int min)
 		offset = 0;
 	}
 	do {
-		ssize_t ret = xread(0, buffer + len, sizeof(buffer) - len);
+		ssize_t ret = xread(input_fd, buffer + len, sizeof(buffer) - len);
 		if (ret <= 0) {
 			if (!ret)
 				die("early EOF");
@@ -689,8 +690,25 @@ int cmd_unpack_objects(int argc,
 	use(the_hash_algo->rawsz);
 
 	/* Write the last part of the buffer to stdout */
-	write_in_full(1, buffer + offset, len);
+	if (!input_fd)
+		write_in_full(1, buffer + offset, len);
 
 	/* All done */
 	return has_errors;
+}
+
+int unpack_objects_in_process(int argc, const char **argv,
+			      struct repository *repo, int fd)
+{
+	int read_replace_refs = swap_read_replace_refs(0);
+	int ret;
+
+	input_fd = fd;
+	offset = len = 0;
+	consumed_bytes = 0;
+	ret = cmd_unpack_objects(argc, argv, NULL, repo);
+	input_fd = 0;
+
+	swap_read_replace_refs(read_replace_refs);
+	return ret;
 }

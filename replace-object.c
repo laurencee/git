@@ -94,6 +94,14 @@ void disable_replace_refs(void)
 	read_replace_refs = 0;
 }
 
+int swap_read_replace_refs(int value)
+{
+	int old = read_replace_refs;
+
+	read_replace_refs = value;
+	return old;
+}
+
 int replace_refs_enabled(struct repository *r)
 {
 	if (!read_replace_refs)

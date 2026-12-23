@@ -38,6 +38,9 @@
 #include "prio-queue.h"
 #include "promisor-remote.h"
 
+int (*fetch_pack_unpack_objects)(int argc, const char **argv,
+				 struct repository *repo, int fd);
+
 static int transfer_unpack_limit = -1;
 static int fetch_unpack_limit = -1;
 static int unpack_limit = 100;
@@ -1088,6 +1091,20 @@ static int get_pack(struct fetch_pack_args *args,
 		strvec_pushv(index_pack_args, cmd.args.v);
 
 	sigchain_push(SIGPIPE, SIG_IGN);
+
+	if (fetch_pack_unpack_objects && use_sideband && !fsck_objects &&
+	    !alternate_shallow_file && !strcmp(cmd_name, "unpack-objects")) {
+		ret = fetch_pack_unpack_objects(cmd.args.nr, cmd.args.v,
+						the_repository, demux.out);
+		close(demux.out);
+		child_process_clear(&cmd);
+		if (ret)
+			die(_("%s failed"), cmd_name);
+		if (finish_async(&demux))
+			die(_("error in sideband demultiplexer"));
+		sigchain_pop(SIGPIPE);
+		return 0;
+	}
 
 	cmd.in = demux.out;
 	cmd.git_cmd = 1;

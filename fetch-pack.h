@@ -98,6 +98,13 @@ void negotiate_using_fetch(const struct oid_array *negotiation_restrict_tips,
 			   const struct oid_array *negotiation_include_tips);
 
 /*
+ * If set, unpacks a small pack from a file descriptor in this process, in
+ * place of "git unpack-objects".
+ */
+extern int (*fetch_pack_unpack_objects)(int argc, const char **argv,
+					struct repository *repo, int fd);
+
+/*
  * Print an appropriate error message for each sought ref that wasn't
  * matched.  Return 0 if all sought refs were matched, otherwise 1.
  */

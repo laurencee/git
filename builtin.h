@@ -295,6 +295,14 @@ int cmd_symbolic_ref(int argc, const char **argv, const char *prefix, struct rep
 int cmd_tag(int argc, const char **argv, const char *prefix, struct repository *repo);
 int cmd_unpack_file(int argc, const char **argv, const char *prefix, struct repository *repo);
 int cmd_unpack_objects(int argc, const char **argv, const char *prefix, struct repository *repo);
+
+/*
+ * Run unpack-objects without --strict as part of another command, for a pack
+ * that ends where the input from "fd" ends.
+ */
+int unpack_objects_in_process(int argc, const char **argv,
+			      struct repository *repo, int fd);
+
 int cmd_update_index(int argc, const char **argv, const char *prefix, struct repository *repo);
 int cmd_update_ref(int argc, const char **argv, const char *prefix, struct repository *repo);
 int cmd_update_server_info(int argc, const char **argv, const char *prefix, struct repository *repo);

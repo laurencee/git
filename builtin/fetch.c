@@ -2749,6 +2749,7 @@ int cmd_fetch(int argc,
 	refspec_init_fetch(&refmap, the_hash_algo);
 
 	packet_trace_identity("fetch");
+	fetch_pack_unpack_objects = unpack_objects_in_process;
 
 	/* Record the command line for the reflog */
 	strbuf_addstr(&default_rla, "fetch");
