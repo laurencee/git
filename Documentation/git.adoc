@@ -234,6 +234,14 @@ If you just want to run git as if it was started in `<path>` then use
 	linkgit:gitattributes[5]. This is equivalent to setting the
 	`GIT_ATTR_SOURCE` environment variable.
 
+--prestart::
+	Wait for a request on standard input, and then run as if Git had
+	been started with the directory, environment and arguments from it.
+	The rest of the input belongs to the command. Exit if the input
+	ends without a request. This is only available on Windows, only as
+	the sole argument, and meant for servers that start processes
+	ahead. The format of the request is described in `compat/mingw.c`.
+
 GIT COMMANDS
 ------------
 

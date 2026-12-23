@@ -435,4 +435,56 @@ test_expect_success LAZY_IMPORTS 'Git does not load rarely needed DLLs at start'
 	done
 '
 
+# Prints a request for "git --prestart".
+# Usage: prestart_request <directory> <number of variables> [<name>=<value>...] [<argument>...]
+prestart_request () {
+	perl -e '
+		my ($dir, $nr, @strings) = @ARGV;
+		my @env = splice(@strings, 0, $nr);
+		my $body = pack("V/a*", $dir);
+		for my $list (\@env, \@strings) {
+			$body .= pack("V", scalar @$list);
+			$body .= pack("V/a*", $_) for @$list;
+		}
+		binmode(STDOUT);
+		print "GPS1", pack("V/a*", $body);
+	' "$@"
+}
+
+test_expect_success MINGW,PERL_TEST_HELPERS 'prestarted Git runs the command that it is sent' '
+	git init prestart &&
+	echo content >input &&
+	git hash-object input >expect &&
+	{
+		prestart_request "$(pwd)/prestart" 1 GIT_CONFIG_NOSYSTEM=1 \
+			hash-object -w --stdin &&
+		cat input
+	} | GIT_DIR=nonexistent "$GIT_BUILD_DIR/git$X" --prestart >actual &&
+	test_cmp expect actual &&
+	git -C prestart cat-file blob "$(cat actual)" >output &&
+	test_cmp input output
+'
+
+test_expect_success MINGW,PERL_TEST_HELPERS 'prestarted Git gets the environment that it is sent' '
+	prestart_request "$(pwd)/prestart" 4 GIT_CONFIG_NOSYSTEM=1 \
+		GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=a.b "GIT_CONFIG_VALUE_0=c d" \
+		config get a.b >request &&
+	GIT_CONFIG_KEY_0=x.y "$GIT_BUILD_DIR/git$X" --prestart <request >actual &&
+	echo "c d" >expect &&
+	test_cmp expect actual
+'
+
+test_expect_success MINGW 'prestarted Git exits quietly when it is not needed' '
+	"$GIT_BUILD_DIR/git$X" --prestart </dev/null >actual 2>&1 &&
+	test_must_be_empty actual
+'
+
+test_expect_success MINGW,PERL_TEST_HELPERS 'prestarted Git refuses an incomplete request' '
+	prestart_request "$(pwd)/prestart" 0 version >request &&
+	test_copy_bytes $(($(test_file_size request) - 1)) <request >incomplete &&
+	test_expect_code 128 "$GIT_BUILD_DIR/git$X" --prestart <incomplete 2>err &&
+	test_grep "malformed request" err &&
+	test_expect_code 129 git --prestart version <request
+'
+
 test_done

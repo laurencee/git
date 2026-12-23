@@ -26,6 +26,7 @@
 #include "write-or-die.h"
 #include <aclapi.h>
 #include <conio.h>
+#include <corecrt_startup.h>
 #include <sddl.h>
 #define SECURITY_WIN32
 #include <sspi.h>
@@ -4705,6 +4706,213 @@ static BOOL WINAPI handle_ctrl_c(DWORD ctrl_type)
 #endif
 
 /*
+ * `git --prestart` lets a parent start Git before it knows the command. Git
+ * waits for one request on standard input and then starts up with the
+ * directory, environment and arguments from it. What follows the request on
+ * standard input belongs to the command.
+ *
+ * Integers are 32-bit little-endian, strings are a length and UTF-8 bytes:
+ *
+ *   "GPS1", length of the rest, directory (empty to keep the current one),
+ *   number of variables, "NAME=value"..., number of arguments, argument...
+ */
+#define PRESTART_MAX_LENGTH (4 * 1024 * 1024)
+
+struct prestart_request {
+	const char *in, *in_end;
+	wchar_t *out, *out_end;
+};
+
+static NORETURN void die_prestart(const char *reason)
+{
+	_setmode(_fileno(stderr), _O_BINARY);
+	fprintf(stderr, "fatal: --prestart: %s\n", reason);
+	exit(128);
+}
+
+/* Returns less than `size` only at the end of input. */
+static DWORD read_prestart_input(void *buffer, DWORD size)
+{
+	HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+	DWORD total = 0, len;
+
+	while (total < size) {
+		if (!ReadFile(input, (char *)buffer + total, size - total,
+			      &len, NULL)) {
+			if (GetLastError() == ERROR_BROKEN_PIPE)
+				break;
+			die_prestart("cannot read standard input");
+		}
+		if (!len)
+			break;
+		total += len;
+	}
+
+	return total;
+}
+
+static uint32_t next_prestart_u32(struct prestart_request *request)
+{
+	uint32_t value;
+
+	if (request->in_end - request->in < sizeof(value))
+		die_prestart("malformed request");
+	memcpy(&value, request->in, sizeof(value));
+	request->in += sizeof(value);
+
+	return value;
+}
+
+static wchar_t *next_prestart_string(struct prestart_request *request)
+{
+	uint32_t len = next_prestart_u32(request);
+	wchar_t *result = request->out;
+	int wlen = 0;
+
+	if (len > request->in_end - request->in ||
+	    memchr(request->in, '\0', len))
+		die_prestart("malformed request");
+	if (len) {
+		wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+					   request->in, len, result,
+					   request->out_end - result);
+		if (!wlen)
+			die_prestart("request is not valid UTF-8");
+	}
+	result[wlen] = L'\0';
+	request->in += len;
+	request->out += wlen + 1;
+
+	return result;
+}
+
+/* Every string takes at least its length field, which bounds the number. */
+static uint32_t next_prestart_count(struct prestart_request *request)
+{
+	uint32_t count = next_prestart_u32(request);
+
+	if (count > (request->in_end - request->in) / sizeof(uint32_t))
+		die_prestart("malformed request");
+
+	return count;
+}
+
+static void clear_environment(void)
+{
+	wchar_t *block = GetEnvironmentStringsW(), *p, *next, *equal;
+
+	if (!block)
+		die_startup();
+	for (p = block; *p; p = next) {
+		next = p + wcslen(p) + 1;
+		equal = wcschr(p, L'=');
+		/* the names of hidden per-drive directories start with '=' */
+		if (!equal || equal == p)
+			continue;
+		*equal = L'\0';
+		if (!SetEnvironmentVariableW(p, NULL))
+			die_prestart("cannot clear the environment");
+	}
+	FreeEnvironmentStringsW(block);
+}
+
+static void set_environment_entry(wchar_t *entry)
+{
+	wchar_t *equal = wcschr(entry, L'=');
+
+	if (!equal)
+		die_prestart("malformed request");
+	if (equal == entry)
+		return; /* a hidden per-drive directory */
+	*equal = L'\0';
+	if (!SetEnvironmentVariableW(entry, equal + 1))
+		die_prestart("cannot set the environment");
+}
+
+/*
+ * The C runtime copied the environment before wmain(). It copies it again when
+ * it has no copy. Setting single variables in it instead would lose those with
+ * an empty value.
+ */
+static void reload_crt_environment(void)
+{
+	int has_narrow_copy = _environ != NULL;
+
+	_wenviron = NULL;
+	_environ = NULL;
+	if (_initialize_wide_environment() ||
+	    (has_narrow_copy && _initialize_narrow_environment()))
+		die_startup();
+}
+
+/*
+ * Limits the path like mingw_chdir(), but keeps symbolic links in it and leaves
+ * the hidden per-drive directory alone, as starting a process there does.
+ */
+static void set_start_directory(const wchar_t *directory)
+{
+	wchar_t path[MAX_LONG_PATH];
+	size_t len = wcslen(directory);
+
+	if (len >= ARRAY_SIZE(path))
+		die_prestart("cannot change to the requested directory");
+	wmemcpy(path, directory, len + 1);
+	if (handle_long_path(path, len, MAX_PATH, are_long_paths_enabled()) < 0 ||
+	    !SetCurrentDirectoryW(normalize_ntpath(path)))
+		die_prestart("cannot change to the requested directory");
+}
+
+static void receive_prestart_request(int *argc, const wchar_t ***wargv)
+{
+	struct {
+		char magic[4];
+		uint32_t length;
+	} header;
+	struct prestart_request request;
+	const wchar_t *directory, **args;
+	uint32_t count, i;
+	char *body;
+	DWORD len = read_prestart_input(&header, sizeof(header));
+
+	if (!len)
+		exit(0);
+	if (len < sizeof(header) || memcmp(header.magic, "GPS1", 4) ||
+	    header.length > PRESTART_MAX_LENGTH)
+		die_prestart("malformed request");
+
+	body = malloc_startup(header.length + 1);
+	if (read_prestart_input(body, header.length) < header.length)
+		die_prestart("malformed request");
+	request.in = body;
+	request.in_end = body + header.length;
+	/* the length field of each string leaves room for its terminator */
+	request.out = malloc_startup((header.length + 1) * sizeof(wchar_t));
+	request.out_end = request.out + header.length + 1;
+
+	directory = next_prestart_string(&request);
+	clear_environment();
+	count = next_prestart_count(&request);
+	for (i = 0; i < count; i++)
+		set_environment_entry(next_prestart_string(&request));
+	reload_crt_environment();
+
+	count = next_prestart_count(&request);
+	args = malloc_startup((count + 2) * sizeof(*args));
+	args[0] = (*wargv)[0];
+	for (i = 1; i <= count; i++)
+		args[i] = next_prestart_string(&request);
+	args[i] = NULL;
+	if (request.in != request.in_end)
+		die_prestart("malformed request");
+
+	if (*directory)
+		set_start_directory(directory);
+	free(body);
+	*argc = count + 1;
+	*wargv = args;
+}
+
+/*
  * We implement wmain() and compile with -municode, which would
  * normally ignore main(), but we call the latter from the former
  * so that we can handle non-ASCII command-line parameters
@@ -4719,6 +4927,10 @@ int wmain(int argc, const wchar_t **wargv)
 	size_t maxlen;
 	char *buffer, **save;
 	const char **argv;
+
+	/* before the clock starts, so that waiting does not count */
+	if (argc == 2 && !wcscmp(wargv[1], L"--prestart"))
+		receive_prestart_request(&argc, &wargv);
 
 	trace2_initialize_clock();
 
