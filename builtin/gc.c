@@ -792,6 +792,10 @@ static int dfs_on_ref(const struct reference *ref, void *cb_data)
 	struct commit_list *stack = NULL;
 	struct commit *commit;
 
+	/* This is much faster than reading the type of each object. */
+	if (lookup_commit_in_graph(the_repository, ref->oid))
+		return 0;
+
 	if (!reference_get_peeled_oid(the_repository, ref, &peeled))
 		maybe_peeled = &peeled;
 	if (odb_read_object_info(the_repository->objects, maybe_peeled, NULL) != OBJ_COMMIT)
