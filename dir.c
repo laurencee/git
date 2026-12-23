@@ -3506,7 +3506,10 @@ static int remove_dir_recurse(struct strbuf *path, int flag, int *kept_up)
 
 		strbuf_setlen(path, len);
 		strbuf_addstr(path, e->d_name);
-		if (lstat(path->buf, &st)) {
+		if (DTYPE(e) == DT_REG && !only_empty) {
+			if (!unlink(path->buf) || errno == ENOENT)
+				continue;
+		} else if (lstat(path->buf, &st)) {
 			if (errno == ENOENT)
 				/*
 				 * file disappeared, which is what we

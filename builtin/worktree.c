@@ -24,6 +24,7 @@
 #include "hook.h"
 #include "sigchain.h"
 #include "submodule.h"
+#include "thread-utils.h"
 #include "utf8.h"
 #include "worktree.h"
 #include "quote.h"
@@ -1410,10 +1411,112 @@ static void check_clean_worktree(struct worktree *wt,
 			  original_path, ret);
 }
 
+#define DELETE_THREADS 8
+
+#ifdef GIT_WINDOWS_NATIVE
+/* Several threads must not ask the user about files that are in use. */
+#define unlink_quietly(path) mingw_unlink(path, 0)
+#else
+#define unlink_quietly(path) unlink(path)
+#endif
+
+struct delete_queue {
+	pthread_mutex_t mutex;
+	pthread_cond_t cond;
+	struct string_list dirs;
+	int busy;
+};
+
+static void delete_files_in_dir(struct delete_queue *queue, const char *dir_path)
+{
+	struct strbuf path = STRBUF_INIT;
+	struct dirent *e;
+	size_t len;
+	DIR *dir;
+
+	strbuf_addstr(&path, dir_path);
+	if (is_mount_point(&path) || !(dir = opendir(path.buf))) {
+		strbuf_release(&path);
+		return;
+	}
+	strbuf_complete(&path, '/');
+	len = path.len;
+
+	while ((e = readdir_skip_dot_and_dotdot(dir))) {
+		strbuf_setlen(&path, len);
+		strbuf_addstr(&path, e->d_name);
+		if (DTYPE(e) == DT_REG) {
+			unlink_quietly(path.buf);
+		} else if (DTYPE(e) == DT_DIR) {
+			pthread_mutex_lock(&queue->mutex);
+			string_list_append(&queue->dirs, path.buf);
+			pthread_cond_signal(&queue->cond);
+			pthread_mutex_unlock(&queue->mutex);
+		}
+	}
+	closedir(dir);
+	strbuf_release(&path);
+}
+
+static void *delete_files_thread(void *data)
+{
+	struct delete_queue *queue = data;
+
+	pthread_mutex_lock(&queue->mutex);
+	for (;;) {
+		char *dir;
+
+		while (!queue->dirs.nr && queue->busy)
+			pthread_cond_wait(&queue->cond, &queue->mutex);
+		if (!queue->dirs.nr)
+			break;
+		dir = queue->dirs.items[--queue->dirs.nr].string;
+		queue->busy++;
+		pthread_mutex_unlock(&queue->mutex);
+
+		delete_files_in_dir(queue, dir);
+		free(dir);
+
+		pthread_mutex_lock(&queue->mutex);
+		queue->busy--;
+	}
+	pthread_cond_broadcast(&queue->cond);
+	pthread_mutex_unlock(&queue->mutex);
+	return NULL;
+}
+
+/*
+ * Delete the files below a directory with several threads. This ignores
+ * errors and leaves the directories: remove_dir_recursively() follows.
+ */
+static void delete_files_in_parallel(const char *path)
+{
+	struct delete_queue queue = { .dirs = STRING_LIST_INIT_DUP };
+	pthread_t threads[DELETE_THREADS];
+	int nr = 0;
+
+	pthread_mutex_init(&queue.mutex, NULL);
+	pthread_cond_init(&queue.cond, NULL);
+	string_list_append(&queue.dirs, path);
+
+	while (nr < DELETE_THREADS &&
+	       !pthread_create(&threads[nr], NULL, delete_files_thread, &queue))
+		nr++;
+	while (nr)
+		pthread_join(threads[--nr], NULL);
+
+	string_list_clear(&queue.dirs, 0);
+	pthread_cond_destroy(&queue.cond);
+	pthread_mutex_destroy(&queue.mutex);
+}
+
 static int delete_git_work_tree(struct worktree *wt)
 {
 	struct strbuf sb = STRBUF_INIT;
 	int ret = 0;
+
+	if (HAVE_THREADS)
+		delete_files_in_parallel(wt->path);
 
 	strbuf_addstr(&sb, wt->path);
 	if (remove_dir_recursively(&sb, 0)) {
