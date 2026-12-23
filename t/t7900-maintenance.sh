@@ -977,6 +977,39 @@ test_expect_success 'reflog-expire task --auto only packs when exceeding limits'
 	test_subcommand git reflog expire --all <reflog-expire-auto.txt
 '
 
+test_expect_success 'reflog-expire task --auto ignores old entries that are kept' '
+	test_when_finished "rm -rf reflog-kept" &&
+	git init reflog-kept &&
+	(
+		cd reflog-kept &&
+		git config set maintenance.reflog-expire.auto 2 &&
+		old=$(($(date +%s) - 40 * 86400)) &&
+		for i in 1 2 3
+		do
+			GIT_COMMITTER_DATE="@$old +0000" \
+				git commit --allow-empty -m "$i" || return 1
+		done &&
+
+		# Entries that are only 40 days old expire if no ref reaches
+		# them.
+		test_expect_code 1 git maintenance is-needed --auto --task=reflog-expire &&
+
+		git update-ref refs/other/tip HEAD &&
+		git reset --hard HEAD~2 &&
+		test_expect_code 1 git maintenance is-needed --auto --task=reflog-expire &&
+
+		branch=$(git symbolic-ref HEAD) &&
+		git symbolic-ref HEAD refs/heads/unborn &&
+		test_expect_code 1 git maintenance is-needed --auto --task=reflog-expire &&
+		git symbolic-ref HEAD "$branch" &&
+
+		git update-ref -d refs/other/tip &&
+		git maintenance is-needed --auto --task=reflog-expire &&
+		git reflog expire --all &&
+		test_expect_code 1 git maintenance is-needed --auto --task=reflog-expire
+	)
+'
+
 test_expect_worktree_prune () {
 	negate=
 	if test "$1" = "!"

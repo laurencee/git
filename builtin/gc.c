@@ -298,32 +298,53 @@ static int count_reflog_entries(const char *refname UNUSED,
 	return data->count >= data->limit;
 }
 
+/*
+ * Count the entries in the reflog of HEAD that "git reflog expire" would
+ * remove, up to a limit. Without "check_reachability", old entries count even
+ * when a ref reaches them.
+ */
+static int count_expired_reflog_entries(const struct reflog_expire_options *opts,
+					int limit, bool check_reachability)
+{
+	struct count_reflog_entries_data data = {
+		.policy = {
+			.opts = *opts,
+			.unreachable_expire_kind = UE_ALWAYS,
+		},
+		.limit = limit,
+	};
+
+	if (check_reachability)
+		reflog_expiry_prepare("HEAD", NULL, &data.policy);
+	refs_for_each_reflog_ent(get_main_ref_store(the_repository), "HEAD",
+				 count_reflog_entries, &data);
+	reflog_expiry_cleanup(&data.policy);
+
+	return data.count;
+}
+
 static int reflog_expire_condition(struct gc_config *cfg UNUSED)
 {
 	timestamp_t now = time(NULL);
-	struct count_reflog_entries_data data = {
-		.policy = {
-			.opts = REFLOG_EXPIRE_OPTIONS_INIT(now),
-		},
-	};
+	struct reflog_expire_options opts = REFLOG_EXPIRE_OPTIONS_INIT(now);
 	int limit = 100;
+	bool required;
 
 	repo_config_get_int(the_repository, "maintenance.reflog-expire.auto", &limit);
 	if (!limit)
 		return 0;
 	if (limit < 0)
 		return 1;
-	data.limit = limit;
 
-	repo_config(the_repository, reflog_expire_config, &data.policy.opts);
+	repo_config(the_repository, reflog_expire_config, &opts);
+	reflog_expire_options_set_refname(&opts, "HEAD");
 
-	reflog_expire_options_set_refname(&data.policy.opts, "HEAD");
-	refs_for_each_reflog_ent(get_main_ref_store(the_repository), "HEAD",
-				 count_reflog_entries, &data);
+	/* Walking the history is slow, so look at the age of the entries first. */
+	required = count_expired_reflog_entries(&opts, limit, false) >= limit &&
+		   count_expired_reflog_entries(&opts, limit, true) >= limit;
 
-	reflog_expiry_cleanup(&data.policy);
-	reflog_clear_expire_config(&data.policy.opts);
-	return data.count >= data.limit;
+	reflog_clear_expire_config(&opts);
+	return required;
 }
 
 static int maintenance_task_reflog_expire(struct maintenance_run_opts *opts UNUSED,
