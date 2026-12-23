@@ -3970,6 +3970,11 @@ static size_t append_system_bin_dirs(char *path UNUSED, size_t size UNUSED)
 {
 	return 0;
 }
+
+static int is_started_from_cmd(void)
+{
+	return 0;
+}
 #else
 static size_t append_system_bin_dirs(char *path, size_t size)
 {
@@ -3999,6 +4004,17 @@ static size_t append_system_bin_dirs(char *path, size_t size)
 	off += xsnprintf(path + off, size - off,
 			 "%.*s\\usr\\bin;", (int)len, prefix);
 	return off;
+}
+
+/*
+ * Programs start Git through "<root>\cmd", which does not contain the
+ * programs that Git needs, whatever MSYSTEM says.
+ */
+static int is_started_from_cmd(void)
+{
+	const wchar_t *end = wcsrchr(_wpgmptr, L'\\');
+
+	return end && end - _wpgmptr > 4 && !_wcsnicmp(end - 4, L"\\cmd", 4);
 }
 #endif
 #endif
@@ -4083,17 +4099,22 @@ static void setup_windows_environment(void)
 		setenv("PLINK_PROTOCOL", "ssh", 0);
 
 #ifdef ENSURE_MSYSTEM_IS_SET
-	if (!(tmp = getenv("MSYSTEM")) || !tmp[0]) {
+	if (!(tmp = getenv("MSYSTEM")) || !tmp[0] || is_started_from_cmd()) {
 		const char *home = getenv("HOME"), *path = getenv("PATH");
+		int from_cmd = is_started_from_cmd();
 		char buf[32768];
 		size_t off = 0;
 
 		setenv("MSYSTEM", ENSURE_MSYSTEM_IS_SET, 1);
 
+		if (from_cmd)
+			off += append_system_bin_dirs(buf, sizeof(buf));
 		if (home)
 			off += xsnprintf(buf + off, sizeof(buf) - off,
 					 "%s\\bin;", home);
-		off += append_system_bin_dirs(buf + off, sizeof(buf) - off);
+		if (!from_cmd)
+			off += append_system_bin_dirs(buf + off,
+						      sizeof(buf) - off);
 		if (path)
 			off += xsnprintf(buf + off, sizeof(buf) - off,
 					 "%s", path);

@@ -50,6 +50,23 @@ static const char *system_prefix(void)
 	assert(executable_dirname);
 	assert(is_absolute_path(executable_dirname));
 
+#ifdef MINGW_PREFIX
+	/* Git for Windows has "git.exe" in "<root>\\cmd", too. */
+	if (!prefix) {
+		char *root = strip_path_suffix(executable_dirname, "cmd");
+
+		if (root) {
+			char *path = xstrfmt("%s/" MINGW_PREFIX, root);
+
+			if (is_directory(path))
+				prefix = path;
+			else
+				free(path);
+		}
+		free(root);
+	}
+#endif
+
 	if (!prefix &&
 	    !(prefix = strip_path_suffix(executable_dirname, GIT_EXEC_PATH)) &&
 	    !(prefix = strip_path_suffix(executable_dirname, BINDIR)) &&
