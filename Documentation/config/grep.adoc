@@ -20,6 +20,12 @@
 	Number of grep worker threads to use. If unset (or set to 0), Git will
 	use as many threads as the number of logical cores available.
 
+`grep.binaryFiles`::
+	How to treat binary files: `binary`, the default, only says that a
+	binary file matches, `without-match` skips binary files like `-I`, and
+	`text` searches them like text, as `-a` does. The options `-I` and
+	`-a` override it.
+
 `grep.fullName`::
 	If set to `true`, enable `--full-name` option by default.
 

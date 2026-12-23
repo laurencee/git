@@ -16,7 +16,7 @@
 
 static int grep_source_load(struct grep_source *gs);
 static int grep_source_is_binary(struct grep_source *gs,
-				 struct index_state *istate);
+				 struct index_state *istate, int skip_binary);
 
 static void std_output(struct grep_opt *opt UNUSED, const void *buf, size_t size)
 {
@@ -1625,11 +1625,11 @@ static int grep_source_1(struct grep_opt *opt, struct grep_source *gs, int colle
 	if (!textconv) {
 		switch (opt->binary) {
 		case GREP_BINARY_DEFAULT:
-			if (grep_source_is_binary(gs, opt->repo->index))
+			if (grep_source_is_binary(gs, opt->repo->index, 0))
 				binary_match_only = 1;
 			break;
 		case GREP_BINARY_NOMATCH:
-			if (grep_source_is_binary(gs, opt->repo->index))
+			if (grep_source_is_binary(gs, opt->repo->index, 1))
 				return 0; /* Assume unmatch */
 			break;
 		case GREP_BINARY_TEXT:
@@ -1945,11 +1945,14 @@ static int grep_source_load_oid(struct grep_source *gs)
 	return 0;
 }
 
-static int grep_source_load_file(struct grep_source *gs)
+/* Return 1 without loading the file if "skip_binary" is set and it is binary. */
+static int grep_source_load_file(struct grep_source *gs, int skip_binary)
 {
+	char head[BINARY_CHECK_LEN];
+	size_t head_len = 0;
 	const char *filename = gs->identifier;
 	struct stat st;
-	char *data;
+	char *data = NULL;
 	size_t size;
 	int i;
 
@@ -1965,18 +1968,30 @@ static int grep_source_load_file(struct grep_source *gs)
 	i = open(filename, O_RDONLY);
 	if (i < 0)
 		goto err_ret;
-	data = xmallocz(size);
-	if (read_in_full_or_error(i, data, size) < 0) {
-		error_errno(_("'%s': short read"), filename);
-		close(i);
-		free(data);
-		return -1;
+	if (skip_binary) {
+		head_len = size < sizeof(head) ? size : sizeof(head);
+		if (read_in_full_or_error(i, head, head_len) < 0)
+			goto err_read;
+		if (buffer_is_binary(head, head_len)) {
+			close(i);
+			return 1;
+		}
 	}
+	data = xmallocz(size);
+	memcpy(data, head, head_len);
+	if (read_in_full_or_error(i, data + head_len, size - head_len) < 0)
+		goto err_read;
 	close(i);
 
 	gs->buf = data;
 	gs->size = size;
 	return 0;
+
+err_read:
+	error_errno(_("'%s': short read"), filename);
+	close(i);
+	free(data);
+	return -1;
 }
 
 static int grep_source_load(struct grep_source *gs)
@@ -1986,7 +2001,7 @@ static int grep_source_load(struct grep_source *gs)
 
 	switch (gs->type) {
 	case GREP_SOURCE_FILE:
-		return grep_source_load_file(gs);
+		return grep_source_load_file(gs, 0);
 	case GREP_SOURCE_OID:
 		return grep_source_load_oid(gs);
 	case GREP_SOURCE_BUF:
@@ -2009,12 +2024,16 @@ void grep_source_load_driver(struct grep_source *gs,
 	grep_attr_unlock();
 }
 
+/* If "skip_binary" is set, a binary file may not be loaded afterwards. */
 static int grep_source_is_binary(struct grep_source *gs,
-				 struct index_state *istate)
+				 struct index_state *istate, int skip_binary)
 {
 	grep_source_load_driver(gs, istate);
 	if (gs->driver->binary != -1)
 		return gs->driver->binary;
+
+	if (skip_binary && gs->type == GREP_SOURCE_FILE && !gs->buf)
+		return grep_source_load_file(gs, 1) > 0;
 
 	if (!grep_source_load(gs))
 		return buffer_is_binary(gs->buf, gs->size);

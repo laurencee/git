@@ -195,11 +195,10 @@ void read_mmblob(mmfile_t *ptr, struct object_database *odb,
 	ptr->size = size;
 }
 
-#define FIRST_FEW_BYTES 8000
 int buffer_is_binary(const char *ptr, size_t size)
 {
-	if (FIRST_FEW_BYTES < size)
-		size = FIRST_FEW_BYTES;
+	if (BINARY_CHECK_LEN < size)
+		size = BINARY_CHECK_LEN;
 	return !!memchr(ptr, 0, size);
 }
 

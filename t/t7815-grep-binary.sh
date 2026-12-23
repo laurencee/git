@@ -26,6 +26,33 @@ test_expect_success 'git grep -I ina a' '
 	test_must_be_empty actual
 '
 
+test_expect_success 'git grep -I with a longer file' '
+	test_when_finished "git rm -f --cached long && rm long" &&
+	test_seq 5000 >long &&
+	git add long &&
+	echo long:4999 >expect &&
+	git grep -I 4999 long >actual &&
+	test_cmp expect actual &&
+	cat a long >both &&
+	mv both long &&
+	test_must_fail git grep -I 4999 long >actual &&
+	test_must_be_empty actual
+'
+
+test_expect_success 'grep.binaryFiles' '
+	test_must_fail git -c grep.binaryFiles=without-match grep ina a &&
+	git -c grep.binaryFiles=text grep -h ina a >actual &&
+	test_cmp a actual &&
+	git -c grep.binaryFiles=without-match grep -ah ina a >actual &&
+	test_cmp a actual &&
+	test_must_fail git -c grep.binaryFiles=text grep -I ina a &&
+	echo Binary file a matches >expect &&
+	git -c grep.binaryFiles=binary grep ina a >actual &&
+	test_cmp expect actual &&
+	test_must_fail git -c grep.binaryFiles=no grep ina a 2>err &&
+	test_grep "invalid value for .grep.binaryfiles.: .no." err
+'
+
 test_expect_success 'git grep -c ina a' '
 	echo a:1 >expect &&
 	git grep -c ina a >actual &&

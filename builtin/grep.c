@@ -319,6 +319,21 @@ static int grep_cmd_config(const char *var, const char *value,
 		}
 	}
 
+	if (!strcmp(var, "grep.binaryfiles")) {
+		struct grep_opt *opt = cb;
+
+		if (!value)
+			return config_error_nonbool(var);
+		if (!strcmp(value, "binary"))
+			opt->binary = GREP_BINARY_DEFAULT;
+		else if (!strcmp(value, "without-match"))
+			opt->binary = GREP_BINARY_NOMATCH;
+		else if (!strcmp(value, "text"))
+			opt->binary = GREP_BINARY_TEXT;
+		else
+			die(_("invalid value for '%s': '%s'"), var, value);
+	}
+
 	if (!strcmp(var, "submodule.recurse"))
 		recurse_submodules = git_config_bool(var, value);
 
