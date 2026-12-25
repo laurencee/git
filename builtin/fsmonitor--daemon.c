@@ -357,6 +357,8 @@ static void with_lock__abort_all_cookies(struct fsmonitor_daemon_state *state)
  * [3] in response to a client "flush" command (for dropped event
  *     testing).
  *
+ * [4] when the changed paths that we hold exceed `MAX_PATH_BYTES`.
+ *
  * When a new token_id is created, the daemon is free to discard all
  * cached filesystem events associated with any previous token_ids.
  * Events associated with a non-current token_id will never be sent
@@ -370,6 +372,7 @@ struct fsmonitor_token_data {
 	struct strbuf token_id;
 	struct fsmonitor_batch *batch_head;
 	struct fsmonitor_batch *batch_tail;
+	size_t path_bytes; /* in all batches */
 	uint64_t client_ref_count;
 };
 
@@ -555,6 +558,9 @@ truncate_past_here:
 
 	remainder = ((struct fsmonitor_batch *)batch)->next;
 	((struct fsmonitor_batch *)batch)->next = NULL;
+
+	for (batch = remainder; batch; batch = batch->next)
+		state->current_token_data->path_bytes -= batch->paths.len;
 
 	return remainder;
 }
@@ -1084,6 +1090,14 @@ enum fsmonitor_path_type fsmonitor_classify_path_absolute(
  */
 #define MY_COMBINE_LIMIT (1024)
 
+/*
+ * Batches are only truncated when a client asks for changes since a recent
+ * token.  Without such a client, e.g. while builds run in a worktree where
+ * nobody uses Git, they would grow forever.  Above this limit we start over
+ * with a new token, so that the next client has to scan the worktree once.
+ */
+#define MAX_PATH_BYTES (64 * 1024 * 1024)
+
 void fsmonitor_publish(struct fsmonitor_daemon_state *state,
 		       struct fsmonitor_batch *batch,
 		       const struct string_list *cookie_names)
@@ -1094,7 +1108,9 @@ void fsmonitor_publish(struct fsmonitor_daemon_state *state,
 	pthread_mutex_lock(&state->main_lock);
 
 	if (batch) {
+		static size_t max_path_bytes;
 		struct fsmonitor_batch *head;
+		size_t added_bytes = batch->paths.len;
 
 		head = state->current_token_data->batch_head;
 		if (!head) {
@@ -1126,6 +1142,7 @@ void fsmonitor_publish(struct fsmonitor_daemon_state *state,
 			 * don't need to accumulate these paths.
 			 */
 			fsmonitor_batch__free_list(batch);
+			added_bytes = 0;
 		} else if (head->nr + batch->nr > MY_COMBINE_LIMIT) {
 			/*
 			 * The head batch in the list has never been
@@ -1144,6 +1161,18 @@ void fsmonitor_publish(struct fsmonitor_daemon_state *state,
 			 */
 			fsmonitor_batch__combine(head, batch);
 			fsmonitor_batch__free_list(batch);
+		}
+
+		if (!max_path_bytes)
+			max_path_bytes = git_env_ulong(
+				"GIT_TEST_FSMONITOR_MAX_PATH_BYTES",
+				MAX_PATH_BYTES);
+
+		state->current_token_data->path_bytes += added_bytes;
+		if (state->current_token_data->path_bytes > max_path_bytes) {
+			trace_printf_key(&trace_fsmonitor,
+					 "too many changes, starting a new token");
+			with_lock__do_force_resync(state);
 		}
 	}
 

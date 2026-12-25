@@ -678,6 +678,25 @@ test_expect_success 'multi-batch overflow, deduplication, and flush' '
 	test_grep ! "^bulk/f_1$" lines_after
 '
 
+test_expect_success 'too many changes without a query start a new token' '
+	test_when_finished "stop_daemon_delete_repo test_limit" &&
+
+	git init test_limit &&
+
+	test_env GIT_TEST_FSMONITOR_MAX_PATH_BYTES=1000 \
+		start_daemon -C test_limit --tk true &&
+
+	for i in $(test_seq 1 200)
+	do
+		>"test_limit/file_$i" || return 1
+	done &&
+
+	test-tool -C test_limit fsmonitor-client query --token "builtin:test_00000001:0" >actual &&
+	nul_to_q <actual >actual_q &&
+	test_grep ! "^builtin:test_00000001:" actual_q &&
+	test_grep "^builtin:test_[0-9a-f]*:[0-9]*Q/Q$" actual_q
+'
+
 # The next few test cases create repos where the .git directory is NOT
 # inside the one of the working directory.  That is, where .git is a file
 # that points to a directory elsewhere.  This happens for submodules and
