@@ -783,7 +783,7 @@ void fscache_merge(struct fscache *dest)
 	 * cache to merge into.
 	 */
 	if (!dest) {
-		fscache_enable(0);
+		fscache_disable();
 		return;
 	}
 	if (!cache)
@@ -815,6 +815,7 @@ void fscache_merge(struct fscache *dest)
 	initialized--;
 	LeaveCriticalSection(&fscache_cs);
 
+	hashmap_clear(&cache->map);
 	free(cache);
 
 }
